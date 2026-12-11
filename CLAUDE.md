@@ -63,13 +63,17 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 - `open_gateway`: ALWAYS needs approval (tick box). Returns a gateway token (`gwt_...`, max 60 min) for named secrets: HTTP via
   `/gw/<SECRET>/<host>/<path>`, AWS CLI via `AWS_ENDPOINT_URL=<worker>` + gateway key id + token as `AWS_SESSION_TOKEN` (the Worker
   re-signs). Same policy; approvals are bound to session + request so re-running the identical command works after approval.
+- `set_secret` (`src/set-secret.ts`, added at the owner's request): create or update a secret with its config: value (or a `vault:<name>`
+  handle), type `token`/`oauth2_refresh`/`aws` (the latter two built as the JSON api_request expects), folder (created if missing), `hosts`,
+  `approval` none/writes/all, `allow` lines, `note`; omitted fields keep the current ones. ALWAYS needs approval with a must-tick box
+  (changing `hosts:` decides where a token may go); the page flags new hosts, a replaced value and loosened approval, never shows the
+  value, and the approval record holds only the argument hash. Never returns the value. The Infisical identity needs create/edit rights.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
-  metadata, to save tokens. That is the whole tool list (6 tools), kept short for small models. There are deliberately NO tools to
-  add, update or delete secrets, list folders/environments or show guides: the owner manages secrets in the Infisical dashboard and
-  always uses `dev`. Do not add them back without being asked. All tool results are compact JSON (no indentation).
+  metadata, to save tokens. That is the whole tool list (7 tools), kept short for small models. There are deliberately NO tools to
+  delete secrets, list folders/environments or show guides. Do not add them without being asked. All tool results are compact JSON (no indentation).
 
 **Approvals:** destructive `api_request` calls (DELETE, GraphQL delete/archive-style mutations, bodies setting
-archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token` need a human: the
+archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token` and `set_secret` need a human: the
 first call returns `approval_required` + a link (`src/approvals.ts`); the user signs in with Google once (12 h session cookie), then each link is one click; the repeat
 call with `approval_id` runs once, only for the exact same arguments, within 15 minutes. Never bypass or weaken this.
 The same policy (`src/policy.ts`) covers api_request, every run_code call and every gateway request; also AWS destructive /
@@ -89,7 +93,7 @@ The approval page (`src/approvals.ts`) is script-free; a request can carry an `a
 `api_request` finds a secret by name in any folder (error if the name exists in several; pass `path`).
 
 **Host binding (deny by default):** a secret can only be sent to the hosts in its own comment, a `hosts: a.com, *.b.com`
-line that only the owner writes, in the Infisical dashboard (no tool can create or edit a secret). No built-in list, no config var; no `hosts:` line means never sent. Wildcards need 2
+line that only the owner writes, in the Infisical dashboard or via `set_secret` (always owner-approved). No built-in list, no config var; no `hosts:` line means never sent. Wildcards need 2
 labels and are refused on shared-hosting domains. `${REF}` secret references are never expanded.
 
 ## Run
