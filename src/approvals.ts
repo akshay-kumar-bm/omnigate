@@ -17,6 +17,7 @@ export interface ApprovalSpec {
   risk?: "danger" | "token" | "write";
   rows: ([label: string, value: string] | [label: string, value: string, flag: "warn"])[];
   ack?: string;
+  button?: string;                                               // label of the approve button (default: Give token with ack, else Approve)
   headline?: string;                                             // one plain-language line: action, target, size
   table?: { caption: string; columns: string[]; rows: string[][] }; // preview of the first records of a list body
   body?: string;                                                 // full request body (compact, up to 200 KB), collapsed
@@ -33,6 +34,7 @@ interface ApprovalRecord {
   risk?: "danger" | "token" | "write";
   rows?: ([string, string] | [string, string, "warn"])[];
   ack?: string;
+  button?: string;
   headline?: string;
   table?: { caption: string; columns: string[]; rows: string[][] };
   body?: string;
@@ -97,7 +99,7 @@ export const approvalUrl = (env: ApprovalEnv, id: string) => `${env.PUBLIC_URL}/
 export async function requestApproval(env: ApprovalEnv, tool: string, args: Record<string, unknown>, spec: ApprovalSpec) {
   const id = rand();
   await save(env, {
-    id, tool, title: spec.title, risk: spec.risk, rows: spec.rows, ack: spec.ack,
+    id, tool, title: spec.title, risk: spec.risk, rows: spec.rows, ack: spec.ack, button: spec.button,
     headline: spec.headline, table: spec.table, body: spec.body, bodyBytes: spec.bodyBytes,
     summary: actionLines(spec),
     fp: await fingerprint(tool, args), status: "pending", created: Date.now(),
@@ -235,7 +237,7 @@ async function reviewPage(env: ApprovalEnv, r: ApprovalRecord, email: string, ex
 <p class=meta>Requested ${hhmm(r.created)} &middot; this link expires ${hhmm(r.created + TTL_SECONDS * 1000)} &middot; works once</p>
 ${error ? `<div class=err role=alert>${esc(error)}</div>` : ""}
 <form method=post action="/approve/${esc(r.id)}/confirm" class="${r.ack ? "gated" : ""}"><input type=hidden name=nonce value="${esc(nonce)}">${ack}
-<div class=actions><button class=primary>${r.ack ? "Give token" : "Approve"}</button><button type=submit formaction="/approve/${esc(r.id)}/deny" formnovalidate>Deny</button></div></form>
+<div class=actions><button class=primary>${esc(r.button ?? (r.ack ? "Give token" : "Approve"))}</button><button type=submit formaction="/approve/${esc(r.id)}/deny" formnovalidate>Deny</button></div></form>
 <div class=foot><span>Signed in as ${esc(email)}</span><form method=post action="/approve/signout"><button class=link>Sign out of approvals</button></form></div>`,
     200,
     extra,
@@ -301,7 +303,7 @@ export async function handleApprovalRequest(req: Request, env: ApprovalEnv): Pro
     // Enforced here, not in the browser: a request that needs the box ticked is not approved without it.
     if (r.ack && form.get("ack") !== "on") return reviewPage(env, r, c.email, {}, "Tick the box to confirm. Nothing was approved.");
     await save(env, { ...r, status: "approved", approver: c.email });
-    return shell(r.ack ? "Token approved" : "Approved", "ok", `<p class=lead>Approved as ${esc(c.email)}. Tell the assistant to repeat the action. It works once, within 15 minutes.</p>${rowsHtml(r)}`);
+    return shell(r.ack && !r.button ? "Token approved" : "Approved", "ok", `<p class=lead>Approved as ${esc(c.email)}. Tell the assistant to repeat the action. It works once, within 15 minutes.</p>${rowsHtml(r)}`);
   }
 
   return message("Not allowed", "neutral", "Unsupported request.", 405);

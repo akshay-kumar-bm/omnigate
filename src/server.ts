@@ -11,6 +11,7 @@ import { AGENT_IDENTITY_SETUP, usage } from "./guide";
 import { commentPolicy, stripHostsLines } from "./hosts";
 import { createUpload, SETUP as UPLOAD_SETUP, uploadsConfigured, type UploadEnv } from "./uploads";
 import { RUN_CODE_DESCRIPTION, runCode, runCodeInput } from "./run-code";
+import { applySetSecret, planSetSecret, setSecretInput } from "./set-secret";
 import { describeGatewaySecrets, MAX_GATEWAY_MINUTES, openGateway } from "./gateway";
 
 export interface Env extends UploadEnv {
@@ -55,7 +56,8 @@ const fail = (e: unknown) => ({ isError: true, content: [{ type: "text" as const
 const INSTRUCTIONS = [
   "Omnigate: one server for every API, AWS and multi-step task. Make authenticated calls to any HTTPS API or integration (GitHub, Jira, Notion, Stripe, Slack, Google, AWS, ...) without ever seeing the credentials.",
   "Use api_request for the call itself: pass the secret NAME plus the URL, method and body; the server adds the token and returns the response with the token redacted.",
-  "Use list_secrets to see which credentials exist (name, folder, hosts; never values). A secret can only be sent to its listed hosts. The owner adds and edits secrets in Infisical; this server cannot. If a credential is missing or api_request says a host is not allowed, tell the user.",
+  "Use list_secrets to see which credentials exist (name, folder, hosts; never values). A secret can only be sent to its listed hosts. If a credential is missing or api_request says a host is not allowed, tell the user.",
+  "To store a credential the user gives you, or to change a secret's hosts, approval policy, allow list or note, use set_secret (token, oauth2_refresh or aws). It ALWAYS needs the user's approval (tick box), like issue_temp_token, and never returns the value. Never widen a secret's hosts unless the user asked for that host.",
   "Secrets are organised in one folder per service (e.g. /notion/NOTION_TOKEN). api_request finds a secret by name in any folder; pass path only if the same name exists in several.",
   "Destructive api_request calls always need the user's approval, enforced by the server: DELETE requests, GraphQL delete/archive-style mutations, bodies that set archived/trashed/deleted to true, trash/delete-style URLs and Gmail send, plus every write with a secret marked approval: \"writes\" (except its allow list). Prefer actions that need no approval (e.g. create a Gmail draft rather than send). The first call returns approval_required with a link; give the link to the user, wait until they say they approved it, then repeat the identical call with approval_id. An approval works once, for that exact action, for 15 minutes. Never try to work around it.",
   "For multi-step work (several calls, loops, parallel calls, conditions, AWS work) use run_code: write JavaScript that calls api.get/post/..., aws.call (DynamoDB, SSM, EC2, ...) and aws.request (S3); it runs on the server, never sees credentials, and the same approvals apply. When run_code returns checkpoint: true or approval_required, resume by calling run_code with ONLY resume_run_id (plus approval_id if one was given, after the user approves). Do NOT resend code, purpose or input: the server keeps the original code and replays finished calls. Repeat until ok: true.",
@@ -63,7 +65,7 @@ const INSTRUCTIONS = [
   "Values a call creates that you must not see (a new API key, a secret from AWS Secrets Manager) are kept server-side: you get vault:<name> handles (capture on api_request, automatic for AWS secret values) and use them as secret or {{vault:name}} later.",
   "Only when nothing else works (an interactive CLI session), use issue_temp_token. It ALWAYS needs the user's approval, with a \"give token\" checkbox they must tick: the first call returns approval_required + a link; after they approve, repeat the identical call to receive a short-lived Infisical token and commands (infisical run). Treat that token as a secret: never print it, write it to a file, commit it or send it anywhere.",
   "For files too big to pass through the chat (or any file on disk), use get_upload_url: it needs no approval and returns a one-time upload URL (run the given curl with the file path) and a temporary download URL you can hand to other API calls. For the reverse (an API returns audio, an image or a file), call api_request with save_response=true to get a download URL instead of the bytes.",
-  "Never ask the user to paste a token into the chat, and never try to read secret values back.",
+  "Never ask the user to paste a token into the chat (prefer they add it in the Infisical dashboard; if they give you one anyway, store it with set_secret), and never try to read secret values back.",
 ].join("\n");
 
 const MAX_TOKEN_SECONDS_DEFAULT = 3600;
@@ -99,7 +101,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
       return ok({
         approval_required: true, approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes,
         action: actionLines(spec),
-        next_step: `Tell the user to open approve_url, sign in with Google if asked, review the details${spec.ack ? ", tick the confirmation box" : ""} and press ${spec.ack ? "Give token" : "Approve"}. After they confirm, call ${tool} again with exactly the same arguments plus approval_id. Do not repeat the call before they confirm.`,
+        next_step: `Tell the user to open approve_url, sign in with Google if asked, review the details${spec.ack ? ", tick the confirmation box" : ""} and press ${spec.button ?? (spec.ack ? "Give token" : "Approve")}. After they confirm, call ${tool} again with exactly the same arguments plus approval_id. Do not repeat the call before they confirm.`,
       });
     };
     const approvalField = { approval_id: z.string().optional().describe("From an earlier approval_required response, after the user approved it") };
@@ -282,6 +284,26 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
           });
           if (held) return held;
           return ok(await openGateway(env, a));
+        } catch (e) { return fail(e); }
+      },
+    );
+
+    server.registerTool(
+      "set_secret",
+      {
+        description:
+          "Create or update a credential in Infisical with its full config: value, type (token, oauth2_refresh, aws), folder, hosts it may be sent to, approval policy (none/writes/all), allow list and note. " +
+          "Use it when the user gives you a token to store, or asks to change where a secret may be sent or how its calls are approved. To store a value you captured into the vault without seeing it, pass value: \"vault:<name>\". " +
+          "When updating, omitted fields keep their current setting (omit value to change only the config). ALWAYS needs the user's approval with a tick box: the first call returns approval_required + a link; after they approve, repeat the identical call with approval_id. " +
+          "The value is never shown on the approval page or returned. Only add hosts the user asked for. There is no delete: the owner deletes secrets in the Infisical dashboard.",
+        inputSchema: z.object(setSecretInput),
+      },
+      async (a) => {
+        try {
+          const plan = await planSetSecret(env, a); // validates everything before asking the human
+          const held = await gate("set_secret", a, plan.spec);
+          if (held) return held;
+          return ok(await applySetSecret(env, a, await planSetSecret(env, a))); // re-planned: the secret may have changed meanwhile
         } catch (e) { return fail(e); }
       },
     );

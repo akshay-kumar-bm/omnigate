@@ -75,7 +75,7 @@ sequenceDiagram
 
 - **Sign-in:** the server sits behind Google sign-in. Only emails you list in `ALLOWED_EMAILS` can connect.
 - **Vault:** secrets are read live from Infisical, so you add or rotate a token there and it works right away.
-- **Read-only server:** Omnigate never creates, edits or deletes secrets. You manage them in the Infisical dashboard, so a tricked model can't change where a token may go.
+- **Owner-approved writes:** you manage secrets in the Infisical dashboard, or ask Claude to store one with `set_secret`. Every `set_secret` call needs your approval (tick box), and the page flags any new host or looser approval rule, so a tricked model can't change where a token may go on its own. Omnigate never deletes secrets.
 - **Host lock:** every secret carries a `hosts:` line saying where it may be sent. No line, no sending.
 
 Design and threat model: [docs/design-credential-broker.md](docs/design-credential-broker.md).
@@ -84,7 +84,7 @@ Design and threat model: [docs/design-credential-broker.md](docs/design-credenti
 
 ## Tools
 
-Once connected, Claude sees six tools. You don't call them yourself; just ask Claude in plain language.
+Once connected, Claude sees seven tools. You don't call them yourself; just ask Claude in plain language.
 
 | Tool | What it does | Needs your approval? |
 |---|---|---|
@@ -93,6 +93,7 @@ Once connected, Claude sees six tools. You don't call them yourself; just ask Cl
 | **`open_gateway`** | For agents with a shell (Claude Code, cloud sessions): use `curl`, SDKs and the real `aws` CLI through the server, with no real credential in the sandbox. | **Always**, with a must-tick box |
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
+| `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
 | `issue_temp_token` | Last resort for interactive CLIs: a short-lived (1 hour max) Infisical token from a separate limited identity. | **Always**, with a must-tick box |
 
 ### Auth types for `api_request`
@@ -153,7 +154,7 @@ Copy the `id` it prints. Approvals and sign-in sessions use a Durable Object, wh
 1. Create a **project** in Infisical. Copy its **Project ID** (Project settings).
 2. Create a **Machine Identity** with **Universal Auth** (Organization → Access Control → Identities).
 3. Create a **Client Secret** for it. Copy the **Client ID** and **Client Secret**.
-4. Add the identity to your project with a role that can **read** secrets. Omnigate never writes secrets, so read access is enough.
+4. Add the identity to your project with a role that can **read** secrets. To use `set_secret` (store or change secrets from Claude, always after your approval), give it a role that can also **create and edit** secrets and folders (e.g. Developer); with read-only access `set_secret` fails with a permission error and everything else works.
 5. Note the environment you'll use (default: `dev`).
 
 ### 5. Set up Google sign-in
@@ -243,7 +244,7 @@ Any client that supports **remote MCP over HTTP with OAuth** works. Point it at 
 
 ## Add your API tokens
 
-Every token needs two things: a **name** (how Claude refers to it) and **hosts** (where it may be sent). You add them in the Infisical dashboard, so the token never touches the chat.
+Every token needs two things: a **name** (how Claude refers to it) and **hosts** (where it may be sent). You add them in the Infisical dashboard, so the token never touches the chat. (Or give Claude the token and ask it to store it: `set_secret` writes the same name, folder and `hosts:` line after you approve; the token then passes through the chat once.)
 
 1. Open your Infisical project → environment `dev`.
 2. Create a **folder per service**, e.g. `/github`, `/notion`, `/linear`.
@@ -492,7 +493,7 @@ Set `AGENT_PROJECT_ID` to a separate small project so temp tokens can't reach yo
 **What protects your tokens**
 
 - **Values never come back.** `list_secrets` never returns values, and every response has the token redacted from its body and headers.
-- **Read-only server.** No tool can create, edit or delete a secret, so the owner alone decides where each token may go.
+- **Owner decides where tokens go.** The only write tool, `set_secret`, always needs the owner's approval (tick box) and highlights new hosts, replaced values and looser approval rules; no tool deletes a secret.
 - **Host lock.** A token is only sent to the hosts in its own `hosts:` line.
 - **Sandboxed code.** `run_code` runs without network or secrets; every call goes back through the same checks.
 - **No redirects.** Redirects are never followed, since the next hop could be a host the token isn't allowed to reach.

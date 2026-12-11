@@ -1,6 +1,6 @@
 // Approved hosts live in each secret's own comment, as a line `hosts: api.example.com, *.example.com`.
-// Only the owner writes it, in the Infisical dashboard; this server has no tool that creates or edits secrets,
-// so the model cannot widen them. There is no other source of approvals:
+// The owner writes it in the Infisical dashboard, or through set_secret, which always needs the owner's approval
+// (tick box) and flags any newly added host, so the model cannot widen them on its own. There is no other source of approvals:
 // a secret without a valid `hosts:` line is never sent anywhere.
 
 // Domains where anyone can register a subdomain and read the requests it receives, so a wildcard on them
@@ -55,7 +55,7 @@ const APPROVE_ALL = /^[ \t]*approve[ \t]*:[ \t]*all\b/im;
 const ALLOW_LINES = /^[ \t]*allow[ \t]*:[ \t]*(.*)$/gim;
 const POLICY_LINES = /^[ \t]*(hosts|approve|allow)[ \t]*:.*$/gim;
 
-function parseAllow(raw: string): AllowRule | null {
+export function parseAllow(raw: string): AllowRule | null {
   const aws = raw.trim().match(/^aws[ \t]+([a-z0-9-]+):([A-Za-z0-9*]+)$/);
   if (aws) {
     const re = new RegExp(`^${aws[1]}:${aws[2].replace(/\*/g, "[A-Za-z0-9]*")}$`);

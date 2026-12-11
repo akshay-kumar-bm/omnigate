@@ -54,6 +54,34 @@ export const infisical = {
     if (typeof v !== "string" || v === "") throw new Error(`Secret ${name} has no readable value`);
     return { value: v, comment: String(r.secret.secretComment ?? "") };
   },
+  // Write path (set_secret only, always after human approval). The value goes in, never comes back out.
+  // The existing secret's comment, read without its value; null if there is no such secret in that folder.
+  getSecretComment: async (env: InfisicalEnv, name: string, q: { projectId: string; environment: string; secretPath: string }): Promise<string | null> => {
+    try {
+      const r = await call(env, "GET", `/api/v4/secrets/${encodeURIComponent(name)}`, {
+        query: { ...q, type: "shared", viewSecretValue: "false", expandSecretReferences: "false", includeImports: "false" },
+      });
+      return String(r?.secret?.secretComment ?? "");
+    } catch (e) {
+      if (/-> 404/.test(String((e as Error).message))) return null;
+      throw e;
+    }
+  },
+  createSecret: (env: InfisicalEnv, name: string, b: { projectId: string; environment: string; secretPath: string; secretValue: string; secretComment: string }) =>
+    call(env, "POST", `/api/v4/secrets/${encodeURIComponent(name)}`, { body: { ...b, type: "shared", skipMultilineEncoding: true } }).then(() => undefined),
+  updateSecret: (env: InfisicalEnv, name: string, b: { projectId: string; environment: string; secretPath: string; secretValue?: string; secretComment?: string }) =>
+    call(env, "PATCH", `/api/v4/secrets/${encodeURIComponent(name)}`, { body: { ...b, type: "shared", skipMultilineEncoding: true } }).then(() => undefined),
+  // Creates every missing level of a folder path such as /github or /team/github (an existing folder is fine).
+  ensureFolder: async (env: InfisicalEnv, q: { projectId: string; environment: string; secretPath: string }) => {
+    const parts = q.secretPath.split("/").filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      try {
+        await call(env, "POST", "/api/v2/folders", { body: { projectId: q.projectId, environment: q.environment, name: parts[i], path: "/" + parts.slice(0, i).join("/") } });
+      } catch (e) {
+        if (!/-> (400|409)/.test(String((e as Error).message)) || !/exist/i.test(String((e as Error).message))) throw e;
+      }
+    }
+  },
   // Folders of every secret with this exact name (value never requested). Used when a caller omits the path.
   findSecretPaths: async (env: InfisicalEnv, name: string, q: { projectId: string; environment: string }): Promise<string[]> =>
     (await infisical.secretIndex(env, q)).get(name) ?? [],
