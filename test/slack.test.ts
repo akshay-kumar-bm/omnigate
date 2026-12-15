@@ -51,3 +51,11 @@ test("card: a must-tick request gets a checkbox; ackTicked reads it from the pay
   assert.equal(ackTicked(pressPayload(APPROVE, record.id)), false);
   assert.equal(ackTicked({}), false);
 });
+
+test("card: @-mentions the approvers so Slack pings them; bad ids are dropped", () => {
+  const blocks = approvalBlocks(record as any, "https://x", ["U01ABC", "<!channel>"]);
+  const mentions = blocks.filter((b) => b.type === "section" && b.text?.type === "mrkdwn" && b.text.text.includes("<@"));
+  assert.equal(mentions.length, 1);
+  assert.equal(mentions[0].text.text, "<@U01ABC> your approval is needed");
+  assert.ok(!JSON.stringify(approvalBlocks(record as any, "https://x")).includes("<@"), "no mention without approver ids");
+});

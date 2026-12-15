@@ -87,9 +87,12 @@ function detailBlocks(r: CardRecord, approveUrl: string): any[] {
   return blocks;
 }
 
-export function approvalBlocks(r: CardRecord, approveUrl: string): any[] {
+// `mention`: approver user ids to @-mention, so Slack pings them even when the channel is muted for bot messages.
+export function approvalBlocks(r: CardRecord, approveUrl: string, mention: string[] = []): any[] {
   const risk = r.risk ?? "danger";
   const blocks = detailBlocks(r, approveUrl);
+  const ids = mention.filter((id) => /^[UW][A-Z0-9]{2,}$/.test(id));
+  if (ids.length) blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: `${ids.map((id) => `<@${id}>`).join(" ")} your approval is needed` } });
   if (r.ack) {
     // Enforced by the server: Approve is refused unless this box is ticked in the message's state.
     blocks.push(
@@ -123,7 +126,8 @@ export function decidedBlocks(r: CardRecord, approveUrl: string, decision: "appr
   return [...detailBlocks(r, approveUrl).slice(0, -1), { type: "section", text: { type: "mrkdwn", text: line } }];
 }
 
-export const fallbackText = (r: CardRecord) => cut(`Omnigate approval needed: ${r.headline ?? r.title ?? r.tool}`, 300);
+export const fallbackText = (r: CardRecord, mention: string[] = []) =>
+  `${mention.filter((id) => /^[UW][A-Z0-9]{2,}$/.test(id)).map((id) => `<@${id}> `).join("")}${cut(`Omnigate approval needed: ${r.headline ?? r.title ?? r.tool}`, 300)}`;
 
 // Posts the card. Never throws: a Slack outage must not break the approval (the web link still works).
 export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; ts?: string; error?: string }> {
@@ -132,7 +136,7 @@ export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl:
     const res = await fetcher("https://slack.com/api/chat.postMessage", {
       method: "POST",
       headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
-      body: JSON.stringify({ channel: env.SLACK_APPROVAL_CHANNEL, text: fallbackText(r), blocks: approvalBlocks(r, approveUrl), unfurl_links: false, unfurl_media: false }),
+      body: JSON.stringify({ channel: env.SLACK_APPROVAL_CHANNEL, text: fallbackText(r, approverIds(env)), blocks: approvalBlocks(r, approveUrl, approverIds(env)), unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(5000),
     });
     const j = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
