@@ -4,7 +4,8 @@
 // ticked. Then it records the decision and updates the card. It never runs the action itself: the waiting tool call
 // (or the assistant's repeat call with approval_id) does, through the usual checkApproval.
 import { approvalUrl, decide, peekApproval } from "./approvals";
-import { ACK, APPROVE, REJECT, DETAILS, ackTicked, approverIds, decidedBlocks, slackConfigured, updateCard, verifySlackSignature } from "./slack";
+import { ACK, APPROVE, REJECT, DETAILS, ackTicked, approvalChannel, approverIds, decidedBlocks, signingSecret, slackConfigured, updateCard, verifySlackSignature } from "./slack";
+import { loadSlackSettings } from "./slack-secrets";
 import type { Env } from "./server";
 
 export const SLACK_PATH = "/slack/interactions";
@@ -18,11 +19,14 @@ export async function handleSlackInteraction(req: Request, env: Env, ctx?: Execu
   const url = new URL(req.url);
   if (url.pathname !== SLACK_PATH) return null;
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  await loadSlackSettings(env);
   if (!slackConfigured(env)) return new Response("Slack approvals are not set up", { status: 404 });
   if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return new Response("Too large", { status: 413 });
   const body = await req.text();
   if (body.length > MAX_BODY) return new Response("Too large", { status: 413 });
-  if (!(await verifySlackSignature(env.SLACK_SIGNING_SECRET!, req.headers.get("x-slack-request-timestamp"), body, req.headers.get("x-slack-signature")))) {
+  const verify = () => verifySlackSignature(signingSecret(env)!, req.headers.get("x-slack-request-timestamp"), body, req.headers.get("x-slack-signature"));
+  // A rotated signing secret in Infisical is picked up here (reloads are limited to one a minute).
+  if (!(await verify()) && !((await loadSlackSettings(env, { refresh: true })) && slackConfigured(env) && (await verify()))) {
     return new Response("Bad signature", { status: 401 });
   }
 
@@ -35,7 +39,7 @@ export async function handleSlackInteraction(req: Request, env: Env, ctx?: Execu
   if (action.action_id !== APPROVE && action.action_id !== REJECT) return empty();
 
   const channel = String(payload.channel?.id ?? payload.container?.channel_id ?? "");
-  if (channel !== env.SLACK_APPROVAL_CHANNEL) return ephemeral("Approvals only count in the Omnigate approval channel.");
+  if (channel !== approvalChannel(env)) return ephemeral("Approvals only count in the Omnigate approval channel.");
   const userId = String(payload.user?.id ?? "");
   if (!approverIds(env).includes(userId)) return ephemeral("You are not allowed to approve Omnigate actions. Nothing changed.");
 

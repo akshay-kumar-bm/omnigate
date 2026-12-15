@@ -13,7 +13,7 @@
 // with the link; once approved, simply re-running the identical request goes through (the approval is bound to the
 // session and the request), so CLIs that cannot add headers work too.
 import { brokerFetch, captureValues, containsBytes, redactor, resolveSecret, type ApiCallArgs } from "./api-call";
-import { approvalWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
+import { slackWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
 import { classifyAws, decodeAwsChunked, endpointFor, parseAwsSecret } from "./aws";
 import { approvalNeed, approvalSpec } from "./policy";
 import type { Env } from "./server";
@@ -143,7 +143,7 @@ async function sessionGate(env: Env, session: Session, explicitId: string | null
   const st = store(env);
   const k = `gwap:${session.id}:${await fingerprint("gateway", approvalArgs)}`;
   const id = explicitId ?? (await st.get(k));
-  const wait = approvalWaitMs(env); // Slack set up: hold the request open for the press instead of failing at once
+  const wait = await slackWaitMs(env); // Slack set up: hold the request open for the press instead of failing at once
   if (id) {
     let c = await checkApproval(env, id, "gateway", approvalArgs);
     if (!c.ok && /Not approved yet/.test(c.reason) && wait && (await awaitDecision(env, id, wait)) !== "pending") c = await checkApproval(env, id, "gateway", approvalArgs);

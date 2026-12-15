@@ -82,16 +82,26 @@ In the channel, type `/invite @Omnigate` (a bot can only post where it is a memb
 Click your profile picture → **Profile** → the **⋮** menu → **Copy member ID** (`U...`). Several approvers: list them
 separated by commas.
 
-### 5. Store the settings as Worker secrets
+### 5. Store the settings in Infisical
 
-All four are Worker secrets, so the deploy workflow and `wrangler.jsonc` need no change. Pipe each bare value in:
+Omnigate reads the four settings from Infisical, next to its other credentials, so a deploy never touches them. In the
+Infisical dashboard, open the project Omnigate uses, environment `dev` (`DEFAULT_ENVIRONMENT`), and create a folder
+`/slack` (another folder: set the `SLACK_SECRETS_PATH` variable). Add these four secrets there:
 
-```bash
-npx wrangler secret put SLACK_BOT_TOKEN          # Bot User OAuth Token, xoxb-...  (OAuth & Permissions page)
-npx wrangler secret put SLACK_SIGNING_SECRET     # Signing Secret                    (Basic Information page)
-npx wrangler secret put SLACK_APPROVAL_CHANNEL   # C...                              (step 1)
-npx wrangler secret put SLACK_APPROVER_IDS       # U...                              (step 4)
-```
+| Name | Value |
+| --- | --- |
+| `SLACK_BOT_TOKEN` | Bot User OAuth Token, `xoxb-...` (OAuth & Permissions page) |
+| `SLACK_SIGNING_SECRET` | Signing Secret (Basic Information page) |
+| `SLACK_APPROVAL_CHANNEL` | `C...` (step 1) |
+| `SLACK_APPROVER_IDS` | `U...` (step 4), comma-separated for several people |
+
+Give them **no** `hosts:` comment line: then `api_request` can never send them anywhere, and they are only read
+server-side by the approval code. Omnigate reads the whole folder in one call, keeps the values in memory for 10
+minutes, and picks up a rotated signing secret or bot token by itself within about a minute.
+
+A Worker variable or secret with the same name wins over Infisical. If you set them in Cloudflare instead
+(`npx wrangler secret put SLACK_BOT_TOKEN`, etc.), use type **Secret**: dashboard variables of type Text are replaced on
+every deploy, which wipes them.
 
 Optional:
 
@@ -100,7 +110,7 @@ npx wrangler secret put APPROVAL_WAIT_SECONDS    # how long a call waits for you
 npx wrangler secret put APPROVAL_WEB             # "off" = only Slack can approve (the web page can still deny)
 ```
 
-Secrets take effect without a redeploy. The interactivity URL only works once the code with `/slack/interactions` is
+Infisical values and Worker secrets take effect without a redeploy. The interactivity URL only works once the code with `/slack/interactions` is
 deployed (merging to `main` deploys it).
 
 ### 6. Try it
