@@ -25,10 +25,10 @@ test("DM text: the first line carries the question; user text cannot ping or lin
   assert.match(t, /Reply \*ok\* to approve or \*no\* to reject/);
 });
 
-test("a request DMs the approver; the channel card then has no @-mention", async () => {
+test("with SLACK_APPROVAL_DM=on a request DMs the approver; the channel card then has no @-mention", async () => {
   const slack = fakeSlack();
   try {
-    const r = await requestApproval(testEnv(), "api_request", args, spec);
+    const r = await requestApproval(testEnv({ SLACK_APPROVAL_DM: "on" }), "api_request", args, spec);
     assert.equal(r.slack, "sent");
     assert.equal(posts(slack, DM).length, 1);
     assert.match(posts(slack, DM)[0].body.text, /^Approve\? DELETE api\.github\.com: Delete repository a\/b/);
@@ -39,7 +39,7 @@ test("a request DMs the approver; the channel card then has no @-mention", async
 test("without the DM scopes the channel card still @-mentions, as before", async () => {
   const slack = fakeSlack({ dms: false });
   try {
-    const r = await requestApproval(testEnv(), "api_request", args, spec);
+    const r = await requestApproval(testEnv({ SLACK_APPROVAL_DM: "on" }), "api_request", args, spec);
     assert.equal(r.slack, "sent");
     assert.equal(posts(slack, DM).length, 0);
     assert.ok(JSON.stringify(posts(slack, "C0APPROVALS")[0].body).includes("<@U0AKSHAY>"));
@@ -49,7 +49,7 @@ test("without the DM scopes the channel card still @-mentions, as before", async
 test("reply ok: the waiting call goes through, once; card and DM are updated", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const r = await requestApproval(env, "api_request", args, spec);
     const waiting = awaitDecision(env, r.id, 2000);
     const res = await handleSlackEvent(await slackEventRequest(dmReply("ok")), env);
@@ -66,7 +66,7 @@ test("reply ok: the waiting call goes through, once; card and DM are updated", a
 test("reply no rejects", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const r = await requestApproval(env, "api_request", args, spec);
     await handleSlackEvent(await slackEventRequest(dmReply("No")), env);
     assert.equal(await awaitDecision(env, r.id, 10), "rejected");
@@ -76,7 +76,7 @@ test("reply no rejects", async () => {
 test("ignored: other users, bot messages, other DMs, retries, unclear text; bad signature is 401", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const r = await requestApproval(env, "api_request", args, spec);
     await handleSlackEvent(await slackEventRequest(dmReply("ok", { user: "U0SOMEONE" })), env);
     await handleSlackEvent(await slackEventRequest(dmReply("ok", { bot: true })), env);
@@ -92,7 +92,7 @@ test("ignored: other users, bot messages, other DMs, retries, unclear text; bad 
 test("a must-tick request cannot be approved by reply, only rejected", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const r = await requestApproval(env, "issue_temp_token", { ttl: 600 }, { ...spec, ack: "I understand" } as any);
     await handleSlackEvent(await slackEventRequest(dmReply("ok")), env);
     assert.equal(await awaitDecision(env, r.id, 10), "pending");
@@ -104,7 +104,7 @@ test("a must-tick request cannot be approved by reply, only rejected", async () 
 test("two waiting: a plain reply answers the newest; a thread reply answers that one", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const a = await requestApproval(env, "api_request", args, spec);
     const b = await requestApproval(env, "api_request", { ...args, url: "https://api.github.com/repos/a/c" }, spec);
     assert.ok(slack.calls.some((c) => c.url.endsWith("/chat.update") && c.body.channel === DM && /newer request/.test(c.body.text)), "older DM marked");
@@ -120,7 +120,7 @@ test("two waiting: a plain reply answers the newest; a thread reply answers that
 test("a button press also updates the DM", async () => {
   const slack = fakeSlack();
   try {
-    const env = testEnv();
+    const env = testEnv({ SLACK_APPROVAL_DM: "on" });
     const r = await requestApproval(env, "api_request", args, spec);
     await handleSlackInteraction(await slackRequest(pressPayload(APPROVE, r.id)), env);
     assert.ok(slack.calls.some((c) => c.url.endsWith("/chat.update") && c.body.channel === DM && /Approved/.test(c.body.text)));
@@ -128,8 +128,17 @@ test("a button press also updates the DM", async () => {
 });
 
 test("url_verification echoes the challenge; other paths are not handled", async () => {
-  const env = testEnv();
+  const env = testEnv({ SLACK_APPROVAL_DM: "on" });
   const res = await handleSlackEvent(await slackEventRequest({ type: "url_verification", challenge: "abc" }), env);
   assert.deepEqual(await res!.json(), { challenge: "abc" });
   assert.equal(await handleSlackEvent(new Request("https://omnigate.example/mcp"), env), null);
+});
+
+test("DMs are off by default: the card @-mentions instead", async () => {
+  const slack = fakeSlack();
+  try {
+    await requestApproval(testEnv(), "api_request", args, spec);
+    assert.equal(slack.calls.filter((c) => c.url.endsWith("/conversations.open")).length, 0);
+    assert.ok(JSON.stringify(posts(slack, "C0APPROVALS")[0].body).includes("<@U0AKSHAY>"));
+  } finally { slack.restore(); }
 });

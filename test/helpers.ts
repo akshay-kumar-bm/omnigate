@@ -89,3 +89,11 @@ export function dmReply(text: string, opts: { user?: string; channel?: string; t
     event: { type: "message", channel_type: "im", channel: opts.channel ?? DM, user: opts.user ?? APPROVER, text, ts: "2000.000100", ...(opts.thread_ts ? { thread_ts: opts.thread_ts } : {}), ...(opts.bot ? { bot_id: "B0BOT" } : {}) },
   };
 }
+
+// A message in the approval channel (a private channel: channel_type "group").
+export function channelReply(text: string, opts: { user?: string; thread_ts?: string; channel?: string; type?: string } = {}) {
+  return {
+    type: "event_callback",
+    event: { type: "message", channel_type: opts.type ?? "group", channel: opts.channel ?? CHANNEL, user: opts.user ?? APPROVER, text, ts: "3000.000100", ...(opts.thread_ts ? { thread_ts: opts.thread_ts } : {}) },
+  };
+}

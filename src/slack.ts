@@ -118,8 +118,9 @@ function detailBlocks(r: CardRecord, approveUrl: string): any[] {
 }
 
 const INTRO_RISK = { danger: " It can't be undone.", token: " The token works until it expires.", write: "" } as const;
-const introText = (risk: keyof typeof ICON, ids: string[], label: string) =>
-  `${ids.map((id) => `<@${id}> `).join("")}Claude is waiting for your OK before it does this.${INTRO_RISK[risk]} Nothing happens unless you press *${esc(cut(label, 40))}*.`;
+const introText = (risk: keyof typeof ICON, ids: string[], label: string, ack: boolean) =>
+  `${ids.map((id) => `<@${id}> `).join("")}Claude is waiting for your OK before it does this.${INTRO_RISK[risk]} ` +
+  (ack ? `Nothing happens unless you tick the box and press *${esc(cut(label, 40))}*.` : `Press *${esc(cut(label, 40))}* or reply *ok* here (*no* rejects). Nothing happens until you do.`);
 
 // `mention`: approver user ids to @-mention, so Slack pings them even when the channel is muted for bot messages.
 export function approvalBlocks(r: CardRecord, approveUrl: string, mention: string[] = []): any[] {
@@ -127,7 +128,7 @@ export function approvalBlocks(r: CardRecord, approveUrl: string, mention: strin
   const blocks = detailBlocks(r, approveUrl);
   const ids = validIds(mention);
   const label = r.button ?? (r.ack ? "Give token" : "Approve");
-  blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: introText(risk, ids, label) } });
+  blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: introText(risk, ids, label, !!r.ack) } });
   if (r.ack) {
     // Enforced by the server: Approve is refused unless this box is ticked in the message's state.
     blocks.push(
