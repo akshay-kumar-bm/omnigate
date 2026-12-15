@@ -87,8 +87,8 @@ separated by commas.
 Pick one place. A value set on the Worker always wins over Infisical.
 
 **GitHub (recommended when you deploy from GitHub):** in the repo, open Settings > Secrets and variables > Actions >
-Secrets and add `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_APPROVAL_CHANNEL` and `SLACK_APPROVER_IDS`. Every
-deploy uploads them as Worker secrets (`wrangler deploy --secrets-file`), so a deploy can never wipe them. Run the Deploy
+Secrets and add `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_APPROVAL_CHANNEL` and `SLACK_APPROVER_IDS` (the two IDs
+may go under Variables instead, since they aren't secret). Every deploy uploads them as Worker secrets (`wrangler deploy --secrets-file`), so a deploy can never wipe them. Run the Deploy
 workflow once (Actions > Deploy > Run workflow) to apply them without a code change.
 
 **Cloudflare:** add them on the Worker as type **Secret** (not Text) and press Deploy, not "Save version".
