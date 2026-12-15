@@ -39,8 +39,9 @@ test("card: approve and reject buttons carry the id; user text is plain_text; no
   assert.equal(actions.elements[0].style, "danger");
   assert.ok(actions.elements[0].confirm, "destructive approvals ask Slack to confirm");
   const fields = blocks.filter((b) => b.fields).flatMap((b) => b.fields);
-  assert.ok(fields.every((f: any) => f.type === "plain_text"), "rows are plain_text, so they cannot ping or link");
-  assert.ok(fields.some((f: any) => f.text.includes("<!channel>")));
+  assert.ok(fields.length > 0);
+  assert.ok(!fields.some((f: any) => /<[!@#]|<https?:/.test(f.text)), "row text is escaped, so it cannot ping or link");
+  assert.ok(fields.some((f: any) => f.text.includes("&lt;!channel&gt;")));
   for (const b of blocks) if (b.type === "header") assert.ok(b.text.text.length <= 150);
 });
 
@@ -56,6 +57,6 @@ test("card: @-mentions the approvers so Slack pings them; bad ids are dropped", 
   const blocks = approvalBlocks(record as any, "https://x", ["U01ABC", "<!channel>"]);
   const mentions = blocks.filter((b) => b.type === "section" && b.text?.type === "mrkdwn" && b.text.text.includes("<@"));
   assert.equal(mentions.length, 1);
-  assert.equal(mentions[0].text.text, "<@U01ABC> your approval is needed");
+  assert.equal(mentions[0].text.text, "<@U01ABC> Omnigate is waiting for your approval.");
   assert.ok(!JSON.stringify(approvalBlocks(record as any, "https://x")).includes("<@"), "no mention without approver ids");
 });
