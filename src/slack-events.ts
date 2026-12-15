@@ -1,14 +1,14 @@
-// POST /slack/events: Slack's Events API. Used for one thing: an approver answering an approval DM with "ok" or "no"
-// (from the phone notification's Reply box, or in Slack). Checks, in order: Slack's request signature, that it is a
-// plain human message in a DM (not a bot, not an edit), that the sender is one of SLACK_APPROVER_IDS, and that a
-// pending approval was sent to that very DM and user. Then it records the decision like a button press and updates the
-// card and the DMs. It never runs the action itself: the waiting tool call does, through the usual checkApproval.
+// POST /slack/events: Slack's Events API. Used for one thing: an approver answering an approval by writing "ok" or
+// "no" in the approval channel (a plain message, or a reply in a card's thread). Checks, in order: Slack's request
+// signature, that it is a plain human message (not a bot, not an edit) in the approval channel, that the sender is one
+// of SLACK_APPROVER_IDS, and that a pending approval's card is there. Then it records the decision like a button press
+// and updates the card. It never runs the action itself: the waiting tool call does, through checkApproval.
 //
-// Which request a reply answers: a reply in a request's thread answers that request; a plain reply answers the newest
-// pending request sent to that DM (older ones were marked "replaced", so the last message in the DM is the one asking).
-import { decide, pendingInDm, postDm, syncCard } from "./approvals";
-import { parseReply } from "./slack-dm";
-import { approverIds, signingSecret, slackConfigured, verifySlackSignature } from "./slack";
+// Which request a reply answers: a reply in a card's thread answers that card; a plain message answers the newest
+// pending card. Other chatter is ignored; only a clear ok / no counts.
+import { decide, pendingInChannel, syncCard } from "./approvals";
+import { parseReply, postReply } from "./slack-reply";
+import { approvalChannel, approverIds, signingSecret, slackConfigured, verifySlackSignature } from "./slack";
 import { loadSlackSettings } from "./slack-secrets";
 import type { Env } from "./server";
 
@@ -40,43 +40,51 @@ export async function handleSlackEvent(req: Request, env: Env, ctx?: ExecutionCo
   if (req.headers.get("x-slack-retry-num")) return ok();
   if (payload?.type !== "event_callback") return ok();
   const ev = payload.event ?? {};
-  if (ev.type !== "message" || ev.channel_type !== "im" || ev.subtype || ev.bot_id) return ok();
+  if (ev.type !== "message" || ev.subtype || ev.bot_id) return ok();
   const user = String(ev.user ?? "");
   const channel = String(ev.channel ?? "");
   if (!user || !channel || !approverIds(env).includes(user)) return ok();
+  if (channel !== approvalChannel(env) || (ev.channel_type !== "channel" && ev.channel_type !== "group")) return ok();
 
   // Slack wants an answer within 3 seconds, so the work goes on after the response.
-  const work = answerReply(env, channel, user, String(ev.text ?? ""), ev.thread_ts ? String(ev.thread_ts) : undefined);
+  const threadTs = ev.thread_ts ? String(ev.thread_ts) : undefined;
+  const text = String(ev.text ?? "");
+  const work = answerChannelReply(env, channel, user, text, threadTs);
   if (ctx) ctx.waitUntil(work); else await work;
   return ok();
 }
 
-async function answerReply(env: Env, channel: string, user: string, text: string, threadTs?: string): Promise<void> {
+// "ok" / "no" in the approval channel. Hints go in the card's thread, never to the channel at large.
+async function answerChannelReply(env: Env, channel: string, user: string, text: string, threadTs?: string): Promise<void> {
   try {
     const decision = parseReply(text);
-    const pending = await pendingInDm(env, channel, user);
-    const target = threadTs ? pending.find((r) => r.dms?.some((d) => d.channel === channel && d.ts === threadTs)) : pending[0];
+    // Ordinary chatter in the channel is left alone; a message in a card's thread that isn't a clear answer gets a hint.
+    if (!decision && !threadTs) return;
+    const pending = await pendingInChannel(env, channel);
+    const target = threadTs ? pending.find((r) => r.slack?.ts === threadTs) : pending[0];
     if (!target) {
-      // Chatting with the bot when nothing waits gets a short note, not silence.
-      if (decision || threadTs) await postDm(env, channel, "Nothing is waiting for your approval right now.", threadTs);
+      if (decision) await postReply(env, channel, "Nothing is waiting for your approval right now. Nothing changed.", threadTs);
       return;
     }
+    const where = target.slack!.ts;
     if (!decision) {
-      await postDm(env, channel, "Reply *ok* to approve or *no* to reject. Nothing changed.", threadTs);
+      await postReply(env, channel, "Reply *ok* to approve or *no* to reject. Nothing changed.", where);
       return;
     }
     if (decision === "approved" && target.ack) {
-      await postDm(env, channel, "This one needs the confirmation box, so approve it on the card in the approval channel. Nothing was approved.", threadTs);
+      await postReply(env, channel, "This one needs the confirmation box: tick it and press the button on the card. Nothing was approved.", where);
       return;
     }
     const d = await decide(env, target.id, decision, `slack:${user}`);
     if (!d.ok) {
-      await postDm(env, channel, d.reason === "gone" ? "That approval expired or was already used. Nothing changed." : "That approval was already decided. Nothing changed.", threadTs);
+      await postReply(env, channel, d.reason === "gone" ? "That approval expired or was already used. Nothing changed." : "That approval was already decided. Nothing changed.", where);
       return;
     }
-    // The card and every DM for this request now show the decision (the DM text is the confirmation).
     await syncCard(env, d.record, decision, "", false, user);
+    // A plain message answered the newest card; say so on any older one still waiting, so nobody assumes it was covered.
+    const older = threadTs ? [] : pending.slice(1);
+    if (older.length) await postReply(env, channel, `${decision === "approved" ? "Approved" : "Rejected"} the newest request only. ${older.length === 1 ? "One older request is" : `${older.length} older requests are`} still waiting: reply *ok* in its thread or use its buttons.`);
   } catch (e) {
-    console.error("slack DM reply not handled", (e as Error)?.name ?? "error");
+    console.error("slack channel reply not handled", (e as Error)?.name ?? "error");
   }
 }

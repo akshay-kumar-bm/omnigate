@@ -11,12 +11,11 @@
 // Slack (optional, slack.ts): when configured, every request is also posted to a Slack channel as a card with
 // Approve / Reject. A press there records the decision (slack-interactions.ts), and a tool call that is waiting on it
 // (awaitDecision) goes on by itself, so the assistant does not have to repeat the call. The web link stays as a
-// fallback unless APPROVAL_WEB is "off". Each approver also gets the request as a DM from the bot, and can answer it
-// from the phone notification's Reply box ("ok" / "no"; slack-dm.ts, slack-events.ts).
+// fallback unless APPROVAL_WEB is "off". An approver can also answer by writing "ok" / "no" in the approval channel
+// (a plain message answers the newest waiting card, a reply in a card's thread that card; slack-events.ts).
 import type { Env } from "./server";
 import { approvalChannel, approverIds, decidedBlocks, postApprovalCard, slackConfigured, updateCard, type SlackEnv } from "./slack";
 import { loadSlackSettings, type SlackLoadEnv } from "./slack-secrets";
-import { postDm, sendApprovalDms, updateDm } from "./slack-dm";
 
 type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & SlackLoadEnv & {
   APPROVAL_WEB?: string;          // "off": the web page shows the action but cannot approve it (Slack only)
@@ -57,7 +56,6 @@ export interface ApprovalRecord {
   approver?: string;
   created: number;
   slack?: { channel: string; ts: string }; // the card, so it can be updated after a decision
-  dms?: { user: string; channel: string; ts: string }[]; // the DMs sent to approvers (answered by replying ok / no)
 }
 
 // Approvals, sessions, nonces and sign-in state live in a Durable Object (strongly consistent). Workers KV is only
@@ -151,29 +149,20 @@ export async function requestApproval(env: ApprovalEnv, tool: string, args: Reco
   await loadSlackSettings(env);
   if (slackConfigured(env)) {
     // Saved first, so a press or reply that arrives before this returns finds the record.
-    // A DM to each approver first (that is the ping); the channel card then @-mentions only if no DM went out.
-    const dm = await sendApprovalDms(env, r, url, approverIds(env));
-    if (dm.error) console.error("slack approval DM not sent", dm.error);
-    for (const d of dm.sent) {
-      // Older requests still waiting in the same DM stop taking a plain reply, so "ok" always means the newest one.
-      for (const o of await pendingInDm(env, d.channel, d.user)) {
-        const od = o.dms?.find((x) => x.channel === d.channel && x.user === d.user);
-        if (od && o.id !== id) await updateDm(env, od.channel, od.ts, o, "A newer request came in. To answer this one, reply in this thread or use the card.");
-      }
-      await rememberDm(env, d.channel, id);
-    }
-    const posted = await postApprovalCard(env, r, url, fetch, dm.sent.length === 0);
-    slack = posted.ok || dm.sent.length ? "sent" : "failed";
-    if ((posted.ok && posted.ts) || dm.sent.length) {
+    const posted = await postApprovalCard(env, r, url, fetch, true);
+    slack = posted.ok ? "sent" : "failed";
+    if (posted.ok && posted.ts) {
       // Only if nothing changed meanwhile (a fast press must not be overwritten); retried if one got in first.
       for (let i = 0; i < 3; i++) {
         const raw = await loadRaw(env, id);
         if (!raw) break;
         const cur = JSON.parse(raw) as ApprovalRecord;
-        const next: ApprovalRecord = { ...cur, ...(posted.ok && posted.ts ? { slack: { channel: approvalChannel(env)!, ts: posted.ts } } : {}), ...(dm.sent.length ? { dms: dm.sent } : {}) };
+        const next: ApprovalRecord = { ...cur, slack: { channel: approvalChannel(env)!, ts: posted.ts } };
         if (await store(env).swap(`approval:${id}`, raw, JSON.stringify(next), ttlLeft(cur))) {
-          // Decided before the card and DMs were saved on the record: bring them up to date now.
+          // Decided before the card was saved on the record: bring the card up to date now.
           if (cur.status !== "pending") await syncCard(env, next, cur.status, "");
+          // A message in the channel ("ok" / "no") answers the newest waiting card there.
+          await rememberCard(env, next.slack!.channel, id);
           break;
         }
       }
@@ -228,38 +217,31 @@ export async function decide(env: ApprovalEnv, id: string, decision: "approved" 
   return { ok: false, reason: "decided" };
 }
 
-// The approval DMs sent to one DM channel, newest last (a reply in that DM answers the newest pending one).
-const dmKey = (channel: string) => `slackdm:${channel}`;
-async function rememberDm(env: ApprovalEnv, channel: string, id: string) {
-  const ids = JSON.parse((await store(env).get(dmKey(channel))) ?? "[]") as string[];
-  await store(env).put(dmKey(channel), JSON.stringify([...ids.filter((x) => x !== id), id].slice(-20)), TTL_SECONDS);
+// The approvals whose card is in a channel, newest last (so a plain "ok" there can find the newest one).
+const cardsKey = (channel: string) => `slackdm:${channel}`;
+async function rememberCard(env: ApprovalEnv, channel: string, id: string) {
+  const ids = JSON.parse((await store(env).get(cardsKey(channel))) ?? "[]") as string[];
+  await store(env).put(cardsKey(channel), JSON.stringify([...ids.filter((x) => x !== id), id].slice(-20)), TTL_SECONDS);
 }
-// Pending approvals that were sent to this DM channel and this user, newest first.
-export async function pendingInDm(env: ApprovalEnv, channel: string, user: string): Promise<ApprovalRecord[]> {
-  const ids = JSON.parse((await store(env).get(dmKey(channel))) ?? "[]") as string[];
+// Pending approvals whose card is in this channel, newest first.
+export async function pendingInChannel(env: ApprovalEnv, channel: string): Promise<ApprovalRecord[]> {
+  const ids = JSON.parse((await store(env).get(cardsKey(channel))) ?? "[]") as string[];
   const out: ApprovalRecord[] = [];
   for (const id of [...ids].reverse()) {
     const r = await load(env, id);
-    // The record's own list decides: the DM must be one this request was sent to, for this user.
-    if (r && r.status === "pending" && r.dms?.some((d) => d.channel === channel && d.user === user)) out.push(r);
+    if (r && r.status === "pending" && r.slack?.channel === channel) out.push(r);
   }
   return out;
 }
 
-const DM_LINE = { approved: "✅ Approved. Claude can now run it, once.", rejected: "❌ Rejected. Nothing ran." } as const;
-
-// After a decision (web page, a button on the card, or a DM reply), show it on the Slack card and in the DMs.
+// After a decision (web page, a button on the card, or an ok / no reply), show it on the Slack card.
 // `skipCard`: the card was already updated by the button handler.
 export async function syncCard(env: ApprovalEnv, r: ApprovalRecord, decision: "approved" | "rejected", where = "on the web page", skipCard = false, userId?: string) {
-  if (!r.slack && !r.dms?.length) return;
+  if (!r.slack || skipCard) return;
   await loadSlackSettings(env);
   if (!slackConfigured(env)) return;
-  const jobs: Promise<void>[] = [];
-  if (r.slack && !skipCard) jobs.push(updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} ${where}`.trim(), decidedBlocks(r, approvalUrl(env, r.id), decision, userId)));
-  for (const d of r.dms ?? []) jobs.push(updateDm(env, d.channel, d.ts, r, DM_LINE[decision]));
-  await Promise.all(jobs);
+  await updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} ${where}`.trim(), decidedBlocks(r, approvalUrl(env, r.id), decision, userId));
 }
-export { postDm };
 
 // Single use: an approved record that matches is deleted as it is accepted.
 export async function checkApproval(env: ApprovalEnv, id: string, tool: string, args: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {

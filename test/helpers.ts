@@ -26,9 +26,7 @@ export function testEnv(extra: Record<string, unknown> = {}) {
 }
 
 // Replaces globalThis.fetch with a fake Slack API that records every call.
-// conversations.open answers with the DM channel D0DM (or missing_scope with { dms: false }).
-export const DM = "D0DM";
-export function fakeSlack(opts: { dms?: boolean } = {}) {
+export function fakeSlack() {
   const calls: { url: string; body: any; auth: string | null }[] = [];
   let ts = 1000;
   const original = globalThis.fetch;
@@ -37,7 +35,6 @@ export function fakeSlack(opts: { dms?: boolean } = {}) {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     calls.push({ url, body, auth: new Headers(init?.headers).get("authorization") });
     const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
-    if (url.endsWith("/conversations.open")) return json(opts.dms === false ? { ok: false, error: "missing_scope" } : { ok: true, channel: { id: DM } });
     if (url.endsWith("/chat.postMessage")) return json({ ok: true, ts: `${ts++}.000100`, channel: body?.channel });
     if (url.startsWith("https://slack.com/api/")) return new Response(JSON.stringify({ ok: true, ts: `${ts++}.000100`, channel: CHANNEL }), { headers: { "content-type": "application/json" } });
     return new Response("not found", { status: 404 });
@@ -72,7 +69,7 @@ export function pressPayload(actionId: string, approvalId: string, opts: { user?
   };
 }
 
-// A signed Events API request (JSON body), e.g. a DM reply.
+// A signed Events API request (JSON body), e.g. an "ok" in the approval channel.
 export async function slackEventRequest(payload: unknown, opts: { secret?: string; ts?: number; retry?: boolean } = {}) {
   const body = JSON.stringify(payload);
   const ts = String(opts.ts ?? Math.floor(Date.now() / 1000));
@@ -83,9 +80,10 @@ export async function slackEventRequest(payload: unknown, opts: { secret?: strin
   });
 }
 
-export function dmReply(text: string, opts: { user?: string; channel?: string; thread_ts?: string; bot?: boolean } = {}) {
+// A message in the approval channel (a private channel: channel_type "group").
+export function channelReply(text: string, opts: { user?: string; thread_ts?: string; channel?: string; type?: string } = {}) {
   return {
     type: "event_callback",
-    event: { type: "message", channel_type: "im", channel: opts.channel ?? DM, user: opts.user ?? APPROVER, text, ts: "2000.000100", ...(opts.thread_ts ? { thread_ts: opts.thread_ts } : {}), ...(opts.bot ? { bot_id: "B0BOT" } : {}) },
+    event: { type: "message", channel_type: opts.type ?? "group", channel: opts.channel ?? CHANNEL, user: opts.user ?? APPROVER, text, ts: "3000.000100", ...(opts.thread_ts ? { thread_ts: opts.thread_ts } : {}) },
   };
 }
