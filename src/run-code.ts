@@ -15,7 +15,7 @@ import { z } from "zod";
 import { apiRequestSchema } from "./api-schema";
 import { callApi, resolveSecret, withSecretCache, type ApiCallArgs, type ApiCallEnv } from "./api-call";
 import { buildAwsCall, endpointFor, parseAwsSecret, xmlToJson } from "./aws";
-import { actionLines, slackWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
+import { actionLines, pressWhere, slackWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
 import { approvalNeed, approvalSpec } from "./policy";
 import { isVaultName, vaultDelete, vaultList } from "./vault";
 import type { Env } from "./server";
@@ -195,7 +195,7 @@ export async function brokerOp(env: Env, props: RunProps, seq: number, raw: unkn
     } else {
       const spec = approvalSpec(a, need, [["Asked by", `run_code (${props.purpose})`], ["Step", `call #${seq + 1} of the program`]]);
       const r = await requestApproval(env, "run_code", approvalArgs, spec);
-      const pause = { approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes, seq, action: actionLines(spec), ...(r.slack === "sent" ? { notified: "slack" } : {}) };
+      const pause = { approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes, seq, action: actionLines(spec), ...(r.notified ? { notified: r.notified } : {}) };
       await s.put(pausedKey(props.runId), JSON.stringify(pause), JOURNAL_TTL);
       await s.put(`runpause:${r.id}`, JSON.stringify({ runId: props.runId, seq, pause }), JOURNAL_TTL);
       throw new Error(`APPROVAL_REQUIRED: ${r.url}`);
@@ -284,7 +284,7 @@ export async function runCodeWaitingForSlack(env: Env, ctx: ExecutionContext | u
   if (wait && a.approval_id && (await awaitDecision(env, a.approval_id, wait)) === "pending") return runCode(env, ctx, a);
   let r: any = await runCode(env, ctx, a);
   const end = Date.now() + wait;
-  for (let i = 0; i < 10 && r?.approval_required && r.notified === "slack" && r.approval_id && r.run_id; i++) {
+  for (let i = 0; i < 10 && r?.approval_required && r.notified && r.approval_id && r.run_id; i++) {
     const left = end - Date.now();
     if (left <= 0) break;
     const d = await awaitDecision(env, r.approval_id, left);
@@ -434,8 +434,8 @@ async function finish(s: ReturnType<typeof store>, runId: string, out: { ok: boo
       approval_required: true, run_id: runId, approval_id: p.approval_id, approve_url: p.approve_url, expires_in_minutes: p.expires_in_minutes, action: p.action,
       ...(p.notified ? { notified: p.notified } : {}),
       logs: out.logs,
-      next_step: p.notified === "slack"
-        ? `The user was sent an Approve / Reject card in Slack and has not answered yet. Tell them to press Approve on the card (or open approve_url). When they say they did, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input); that call also waits for the press. Steps that already ran are not repeated.`
+      next_step: p.notified
+        ? `The user was sent an Approve / Reject ${p.notified === "slack" ? "card in Slack" : "phone notification"} and has not answered yet. Tell them to ${pressWhere(p.notified)} (or open approve_url). When they say they did, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input); that call also waits for the press. Steps that already ran are not repeated.`
         : `Tell the user to open approve_url and press Approve. After they confirm, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input). Steps that already ran are not repeated.`,
     };
   }

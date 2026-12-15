@@ -153,7 +153,7 @@ async function sessionGate(env: Env, session: Session, explicitId: string | null
   }
   const r = await requestApproval(env, "gateway", approvalArgs, spec);
   await st.put(k, r.id, 15 * 60);
-  if (r.slack === "sent" && wait) {
+  if (r.notified && wait) {
     const d = await awaitDecision(env, r.id, wait);
     if (d === "approved" || d === "rejected") {
       const c = await checkApproval(env, r.id, "gateway", approvalArgs);

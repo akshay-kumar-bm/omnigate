@@ -12,11 +12,15 @@
 // Approve / Reject. A press there records the decision (slack-interactions.ts), and a tool call that is waiting on it
 // (awaitDecision) goes on by itself, so the assistant does not have to repeat the call. The web link stays as a
 // fallback unless APPROVAL_WEB is "off".
+//
+// ntfy (optional, ntfy.ts): when NTFY_TOPIC is set, every request is also pushed to the phone as a notification with
+// Approve / Reject buttons in the notification itself; a tap calls handleNtfyButton below.
 import type { Env } from "./server";
 import { approvalChannel, decidedBlocks, postApprovalCard, slackConfigured, updateCard, type SlackEnv } from "./slack";
 import { loadSlackSettings, type SlackLoadEnv } from "./slack-secrets";
+import { NTFY_PREFIX, keyHash, newButtonKey, ntfyConfigured, parseButtonPath, pushApproval, sameString, type NtfyEnv } from "./ntfy";
 
-type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & SlackLoadEnv & {
+type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & SlackLoadEnv & NtfyEnv & {
   APPROVAL_WEB?: string;          // "off": the web page shows the action but cannot approve it (Slack only)
   APPROVAL_WAIT_SECONDS?: string; // how long a tool call waits for a Slack decision (default 45, 0 = don't wait, max 120)
 };
@@ -55,6 +59,7 @@ export interface ApprovalRecord {
   approver?: string;
   created: number;
   slack?: { channel: string; ts: string }; // the card, so it can be updated after a decision
+  ntfy?: { approve?: string; reject: string }; // hashes of the one-time keys in the phone notification's buttons
 }
 
 // Approvals, sessions, nonces and sign-in state live in a Durable Object (strongly consistent). Workers KV is only
@@ -136,11 +141,14 @@ export const approvalUrl = (env: ApprovalEnv, id: string) => `${env.PUBLIC_URL}/
 
 export async function requestApproval(env: ApprovalEnv, tool: string, args: Record<string, unknown>, spec: ApprovalSpec) {
   const id = rand();
+  // Phone buttons: random keys, only their hashes are kept. No Approve key for requests with a must-tick box.
+  const keys = ntfyConfigured(env) ? { approve: spec.ack ? undefined : newButtonKey(), reject: newButtonKey() } : undefined;
   const r: ApprovalRecord = {
     id, tool, title: spec.title, risk: spec.risk, rows: spec.rows, ack: spec.ack, button: spec.button,
     headline: spec.headline, table: spec.table, body: spec.body, bodyBytes: spec.bodyBytes,
     summary: actionLines(spec),
     fp: await fingerprint(tool, args), status: "pending", created: Date.now(),
+    ...(keys ? { ntfy: { approve: keys.approve ? await keyHash(keys.approve) : undefined, reject: await keyHash(keys.reject) } } : {}),
   };
   await save(env, r);
   const url = approvalUrl(env, id);
@@ -163,14 +171,28 @@ export async function requestApproval(env: ApprovalEnv, tool: string, args: Reco
       if (/auth|token|account_inactive/.test(posted.error ?? "")) void loadSlackSettings(env, { refresh: true });
     }
   }
-  return { id, url, expiresInMinutes: TTL_SECONDS / 60, slack };
+  let ntfy: "sent" | "failed" | undefined;
+  if (keys) {
+    const pushed = await pushApproval(env, r, url, (d) => `${env.PUBLIC_URL}${NTFY_PREFIX}${id}/${d}/${d === "approve" ? keys.approve ?? "" : keys.reject}`);
+    ntfy = pushed.ok ? "sent" : "failed";
+    if (!pushed.ok) console.error("ntfy approval not pushed", pushed.error);
+  }
+  // Who was told, for the assistant's next step: the phone notification and/or the Slack card.
+  const notified = ntfy === "sent" ? (slack === "sent" ? "phone+slack" : "phone") : slack === "sent" ? "slack" : undefined;
+  return { id, url, expiresInMinutes: TTL_SECONDS / 60, slack, ntfy, notified } as const;
 }
 
-// How long a tool call holds on for a Slack decision. Without Slack nobody is notified, so there is nothing to wait for.
+// What the assistant tells the user to do while a pushed approval is waiting.
+export const pressWhere = (notified: string | undefined) =>
+  notified === "phone+slack" ? "tap Approve on the phone notification (or the card in Slack)"
+  : notified === "phone" ? "tap Approve on the phone notification"
+  : "press Approve on the card in Slack";
+
+// How long a tool call holds on for a Slack or phone decision. Without either nobody is notified, so there is nothing to wait for.
 // Loads the Slack settings from Infisical first if needed (cached per isolate).
 export const slackWaitMs = async (env: ApprovalEnv) => { await loadSlackSettings(env); return approvalWaitMs(env); };
 export const approvalWaitMs = (env: ApprovalEnv) => {
-  if (!slackConfigured(env)) return 0;
+  if (!slackConfigured(env) && !ntfyConfigured(env)) return 0;
   const n = Number(env.APPROVAL_WAIT_SECONDS ?? "45");
   return Number.isFinite(n) ? Math.min(120, Math.max(0, n)) * 1000 : 45_000;
 };
@@ -207,12 +229,33 @@ export async function decide(env: ApprovalEnv, id: string, decision: "approved" 
   return { ok: false, reason: "decided" };
 }
 
-// After a decision made on the web page, show it on the Slack card too.
-async function syncCard(env: ApprovalEnv, r: ApprovalRecord, decision: "approved" | "rejected") {
+// After a decision made on the web page or the phone, show it on the Slack card too.
+async function syncCard(env: ApprovalEnv, r: ApprovalRecord, decision: "approved" | "rejected", where = "on the web page") {
   if (!r.slack) return;
   await loadSlackSettings(env);
   if (!slackConfigured(env)) return;
-  await updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} on the web page`, decidedBlocks(r, approvalUrl(env, r.id), decision));
+  await updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} ${where}`, decidedBlocks(r, approvalUrl(env, r.id), decision));
+}
+
+// POST /ntfy/<id>/<approve|reject>/<key>: a tap on a button in the phone notification. The key must match the hash
+// stored for that button of that request; it only decides a pending request, and never runs the action itself (the
+// waiting tool call, or the repeat call with approval_id, does, through checkApproval).
+export async function handleNtfyButton(req: Request, env: ApprovalEnv, ctx?: ExecutionContext): Promise<Response | null> {
+  const path = new URL(req.url).pathname;
+  if (!path.startsWith(NTFY_PREFIX)) return null;
+  const text = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  if (req.method !== "POST") return text("Use the buttons in the notification.", 405); // link previews must not decide anything
+  const p = parseButtonPath(path);
+  if (!p) return text("Not found", 404);
+  const r = await load(env, p.id);
+  const want = p.decision === "approved" ? r?.ntfy?.approve : r?.ntfy?.reject;
+  if (!r || !want || !sameString(want, await keyHash(p.key))) return text("This button has expired. Nothing changed.", 404);
+  if (p.decision === "approved" && r.ack) return text("This one needs the confirmation box. Open it to approve.", 403);
+  const d = await decide(env, p.id, p.decision, "phone");
+  if (!d.ok) return text(d.reason === "gone" ? "This approval expired. Nothing changed." : "Already decided. Nothing changed.", 409);
+  const sync = syncCard(env, d.record, p.decision, "on the phone").catch(() => {});
+  if (ctx) ctx.waitUntil(sync); else await sync;
+  return text(p.decision === "approved" ? "Approved. Claude can run it once." : "Rejected. Nothing ran.");
 }
 
 // Single use: an approved record that matches is deleted as it is accepted.
@@ -224,7 +267,7 @@ export async function checkApproval(env: ApprovalEnv, id: string, tool: string, 
     await store(env).delete(`approval:${id}`);
     return { ok: false, reason: `The user rejected this action${r.approver ? ` (${r.approver})` : ""}. Do not retry it; ask the user what to do instead.` };
   }
-  if (r.status !== "approved") return { ok: false, reason: `Not approved yet. Ask the user to ${r.slack ? "press Approve on the card in Slack, or " : ""}open ${approvalUrl(env, id)} and press Approve.` };
+  if (r.status !== "approved") return { ok: false, reason: `Not approved yet. Ask the user to ${r.ntfy ? "tap Approve on the phone notification, or " : ""}${r.slack ? "press Approve on the card in Slack, or " : ""}open ${approvalUrl(env, id)} and press Approve.` };
   await store(env).delete(`approval:${id}`);
   return { ok: true };
 }

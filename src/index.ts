@@ -3,6 +3,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { GoogleHandler } from "./google-handler";
 import { handleGateway } from "./gateway";
 import { handleSlackInteraction } from "./slack-interactions";
+import { handleNtfyButton } from "./approvals";
 import { createServer, type Env } from "./server";
 
 export type { Env } from "./server";
@@ -19,6 +20,9 @@ export default {
     // Slack button presses on approval cards: verified by Slack's request signature, not by an OAuth token.
     const slack = await handleSlackInteraction(request, env, ctx);
     if (slack) return slack;
+    // Taps on the Approve / Reject buttons of a phone notification (ntfy): checked by a one-time key per button.
+    const phone = await handleNtfyButton(request, env, ctx);
+    if (phone) return phone;
     // Built lazily because the RFC 9728 resource URL comes from config (PUBLIC_URL).
     provider ??= new OAuthProvider<Env>({
       apiRoute: "/mcp",

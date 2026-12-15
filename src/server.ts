@@ -5,8 +5,9 @@ import { infisical } from "./infisical";
 import { approvedHosts, callApi } from "./api-call";
 import { approvalNeed, approvalSpec } from "./policy";
 import { draftHeaderRows, gmailDraftSendId, type Row } from "./preview";
-import { actionLines, approvalWaitMs, slackWaitMs, awaitDecision, checkApproval, requestApproval, type ApprovalSpec } from "./approvals";
+import { actionLines, approvalWaitMs, pressWhere, slackWaitMs, awaitDecision, checkApproval, requestApproval, type ApprovalSpec } from "./approvals";
 import type { SlackEnv } from "./slack";
+import type { NtfyEnv } from "./ntfy";
 import { agentConfigured, mintAgentToken, probeAccess, type AccessSummary } from "./temp-token";
 import { AGENT_IDENTITY_SETUP, usage } from "./guide";
 import { commentPolicy, stripHostsLines } from "./hosts";
@@ -15,7 +16,7 @@ import { RUN_CODE_DESCRIPTION, runCodeInput, runCodeWaitingForSlack } from "./ru
 import { applySetSecret, planSetSecret, setSecretInput } from "./set-secret";
 import { describeGatewaySecrets, MAX_GATEWAY_MINUTES, openGateway } from "./gateway";
 
-export interface Env extends UploadEnv, SlackEnv {
+export interface Env extends UploadEnv, SlackEnv, NtfyEnv {
   OAUTH_KV: KVNamespace;
   APPROVAL_STORE?: DurableObjectNamespace<import("./approval-store").ApprovalStore>; // absent only in local tests
   OAUTH_PROVIDER: any;
@@ -62,7 +63,7 @@ const INSTRUCTIONS = [
   "Use list_secrets to see which credentials exist (name, folder, hosts; never values). A secret can only be sent to its listed hosts. If a credential is missing or api_request says a host is not allowed, tell the user.",
   "To store a credential the user gives you, or to change a secret's hosts, approval policy, allow list or note, use set_secret (token, oauth2_refresh or aws). It ALWAYS needs the user's approval (tick box), like issue_temp_token, and never returns the value. Never widen a secret's hosts unless the user asked for that host.",
   "Secrets are organised in one folder per service (e.g. /notion/NOTION_TOKEN). api_request finds a secret by name in any folder; pass path only if the same name exists in several.",
-  "Destructive api_request calls always need the user's approval, enforced by the server: DELETE requests, GraphQL delete/archive-style mutations, bodies that set archived/trashed/deleted to true, trash/delete-style URLs and Gmail send, plus every write with a secret marked approval: \"writes\" (except its allow list). Prefer actions that need no approval (e.g. create a Gmail draft rather than send). The first call returns approval_required with a link; give the link to the user, wait until they say they approved it, then repeat the identical call with approval_id. An approval works once, for that exact action, for 15 minutes. Never try to work around it. If the user has Slack approvals set up, they get an Approve / Reject card in Slack and the call waits for their press: when they approve in time, the call simply returns the result; if it still returns approval_required with notified: \"slack\", tell them to press Approve on the Slack card and repeat the call with approval_id when they say so.",
+  "Destructive api_request calls always need the user's approval, enforced by the server: DELETE requests, GraphQL delete/archive-style mutations, bodies that set archived/trashed/deleted to true, trash/delete-style URLs and Gmail send, plus every write with a secret marked approval: \"writes\" (except its allow list). Prefer actions that need no approval (e.g. create a Gmail draft rather than send). The first call returns approval_required with a link; give the link to the user, wait until they say they approved it, then repeat the identical call with approval_id. An approval works once, for that exact action, for 15 minutes. Never try to work around it. If the user has Slack or phone approvals set up, they get an Approve / Reject card in Slack and/or a phone notification and the call waits for their press: when they approve in time, the call simply returns the result; if it still returns approval_required with notified (\"slack\", \"phone\" or \"phone+slack\"), tell them to press Approve there and repeat the call with approval_id when they say so.",
   "For multi-step work (several calls, loops, parallel calls, conditions, AWS work) use run_code: write JavaScript that calls api.get/post/..., aws.call (DynamoDB, SSM, EC2, ...) and aws.request (S3); it runs on the server, never sees credentials, and the same approvals apply. When run_code returns checkpoint: true or approval_required, resume by calling run_code with ONLY resume_run_id (plus approval_id if one was given, after the user approves). Do NOT resend code, purpose or input: the server keeps the original code and replays finished calls. Repeat until ok: true.",
   "If you have a shell (Claude Code, a cloud session) and want curl, an SDK or the real aws CLI, use open_gateway: after the user approves, it returns gateway values (not real credentials) to export; requests then go through this server, which adds the real credential and applies the same approvals. Nothing to install.",
   "Values a call creates that you must not see (a new API key, a secret from AWS Secrets Manager) are kept server-side: you get vault:<name> handles (capture on api_request, automatic for AWS secret values) and use them as secret or {{vault:name}} later.",
@@ -108,7 +109,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
       }
       const spec = typeof specOrFn === "function" ? await specOrFn() : specOrFn;
       const r = await requestApproval(env, tool, args, spec);
-      const wait = r.slack === "sent" ? approvalWaitMs(env) : 0;
+      const wait = r.notified ? approvalWaitMs(env) : 0;
       if (wait) {
         const d = await awaitDecision(env, r.id, wait);
         if (d === "approved" || d === "rejected") {
@@ -119,10 +120,10 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
       const press = `${spec.ack ? "tick the confirmation box and " : ""}press ${spec.button ?? (spec.ack ? "Give token" : "Approve")}`;
       return ok({
         approval_required: true, approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes,
-        ...(r.slack === "sent" ? { notified: "slack" } : {}),
+        ...(r.notified ? { notified: r.notified } : {}),
         action: actionLines(spec),
-        next_step: r.slack === "sent"
-          ? `The user was sent an Approve / Reject card in Slack and has not answered yet${wait ? ` (waited ${Math.round(wait / 1000)} s)` : ""}. Tell them to ${press} on the card in Slack (or open approve_url). When they say they did, call ${tool} again with exactly the same arguments plus approval_id; that call also waits for the press. Do not repeat the call before then.`
+        next_step: r.notified
+          ? `The user was sent an Approve / Reject ${r.notified === "slack" ? "card in Slack" : "phone notification"} and has not answered yet${wait ? ` (waited ${Math.round(wait / 1000)} s)` : ""}. Tell them to ${spec.ack ? `${press} on the card in Slack or on approve_url (the phone notification can only reject this one)` : `${pressWhere(r.notified)} (or open approve_url)`}. When they say they did, call ${tool} again with exactly the same arguments plus approval_id; that call also waits for the press. Do not repeat the call before then.`
           : `Tell the user to open approve_url, sign in with Google if asked, review the details${spec.ack ? ", tick the confirmation box" : ""} and press ${spec.button ?? (spec.ack ? "Give token" : "Approve")}. After they confirm, call ${tool} again with exactly the same arguments plus approval_id. Do not repeat the call before they confirm.`,
       });
     };
