@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ackTicked, approvalBlocks, approverIds, slackConfigured, verifySlackSignature, APPROVE, REJECT, ACK } from "../src/slack";
+import { ackTicked, approvalBlocks, fallbackText, approverIds, slackConfigured, verifySlackSignature, APPROVE, REJECT, ACK } from "../src/slack";
 import { pressPayload, slackRequest, SIGNING_SECRET, testEnv } from "./helpers";
 
 const record = {
@@ -57,6 +57,13 @@ test("card: @-mentions the approvers so Slack pings them; bad ids are dropped", 
   const blocks = approvalBlocks(record as any, "https://x", ["U01ABC", "<!channel>"]);
   const mentions = blocks.filter((b) => b.type === "section" && b.text?.type === "mrkdwn" && b.text.text.includes("<@"));
   assert.equal(mentions.length, 1);
-  assert.equal(mentions[0].text.text, "<@U01ABC> Omnigate is waiting for your approval.");
+  assert.ok(mentions[0].text.text.startsWith("<@U01ABC> Claude is waiting for your OK"));
   assert.ok(!JSON.stringify(approvalBlocks(record as any, "https://x")).includes("<@"), "no mention without approver ids");
+});
+
+test("card: friendly header and notification text", () => {
+  const blocks = approvalBlocks(record as any, "https://x", ["U01ABC"]);
+  assert.equal(blocks[0].text.text, "🔴 DELETE api.github.com");
+  assert.ok(blocks[1].text.text.includes("It can't be undone."));
+  assert.equal(fallbackText(record as any, ["U01ABC"]), "<@U01ABC> Approve? DELETE api.github.com: Delete repository a/b");
 });

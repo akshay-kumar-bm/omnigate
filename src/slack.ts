@@ -82,15 +82,21 @@ const ICON = { danger: "🔴", token: "🔑", write: "🟡" } as const;
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const validIds = (ids: string[]) => ids.filter((id) => /^[UW][A-Z0-9]{2,}$/.test(id));
 
+// The title without a trailing "(destructive)"-style note: the icon and the footer already say how risky it is.
+const shortTitle = (r: CardRecord) => (r.title ?? "Approve this action?").replace(/\s*\([^()]*\)\s*$/, "") || "Approve this action?";
+
 // What the card shows about the action: never a request body or secret value, only the same rows the web page shows,
 // each cut short. User-controlled text is plain_text, escaped mrkdwn or rich_text, so it cannot mention people or make links.
 // Layout: title, the action itself in a code box, a two-column grid of the remaining details, then a small footer.
 function detailBlocks(r: CardRecord, approveUrl: string): any[] {
   const risk = r.risk ?? "danger";
-  const blocks: any[] = [{ type: "header", text: plain(`${ICON[risk]} ${r.title ?? "Approve this action?"}`, 150) }];
+  const blocks: any[] = [{ type: "header", text: plain(`${ICON[risk]} ${shortTitle(r)}`, 150) }];
   const headline = r.headline && r.headline !== r.title ? cut(r.headline, 1000) : "";
   if (headline) {
-    blocks.push({ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: headline }] }] });
+    blocks.push({ type: "rich_text", elements: [
+      { type: "rich_text_section", elements: [{ type: "text", text: "What it will do", style: { bold: true } }] },
+      { type: "rich_text_preformatted", elements: [{ type: "text", text: headline }] },
+    ] });
   }
   // Rows that only repeat the action shown above (e.g. "Request: DELETE host", "Path: /x") are left out; warnings never are.
   const rows = rowsOf(r).filter((x) => x[2] === "warn" || !headline || !x[1] || !headline.includes(x[1]));
@@ -106,17 +112,22 @@ function detailBlocks(r: CardRecord, approveUrl: string): any[] {
   const more = [rows.length > 20 ? `${rows.length - 20} more lines` : "", r.table ? r.table.caption : "", r.bodyBytes ? `request body ${(r.bodyBytes / 1024).toFixed(1)} KB` : ""].filter(Boolean);
   blocks.push({
     type: "context",
-    elements: [{ type: "mrkdwn", text: `${EYEBROW[risk]} · ${esc(cut(r.tool, 60))}${more.length ? ` · ${esc(cut(more.join(" · "), 300))}` : ""} · <${approveUrl}|Full details> · expires <!date^${Math.floor((r.created + 15 * 60_000) / 1000)}^{time}|in 15 minutes> · works once` }],
+    elements: [{ type: "mrkdwn", text: `⏳ Expires <!date^${Math.floor((r.created + 15 * 60_000) / 1000)}^{time}|in 15 minutes> · approves this exact request once · <${approveUrl}|See full details>${more.length ? ` · ${esc(cut(more.join(" · "), 300))}` : ""} · ${EYEBROW[risk]} · ${esc(cut(r.tool, 60))}` }],
   });
   return blocks;
 }
+
+const INTRO_RISK = { danger: " It can't be undone.", token: " The token works until it expires.", write: "" } as const;
+const introText = (risk: keyof typeof ICON, ids: string[], label: string) =>
+  `${ids.map((id) => `<@${id}> `).join("")}Claude is waiting for your OK before it does this.${INTRO_RISK[risk]} Nothing happens unless you press *${esc(cut(label, 40))}*.`;
 
 // `mention`: approver user ids to @-mention, so Slack pings them even when the channel is muted for bot messages.
 export function approvalBlocks(r: CardRecord, approveUrl: string, mention: string[] = []): any[] {
   const risk = r.risk ?? "danger";
   const blocks = detailBlocks(r, approveUrl);
   const ids = validIds(mention);
-  if (ids.length) blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: `${ids.map((id) => `<@${id}>`).join(" ")} Omnigate is waiting for your approval.` } });
+  const label = r.button ?? (r.ack ? "Give token" : "Approve");
+  blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: introText(risk, ids, label) } });
   if (r.ack) {
     // Enforced by the server: Approve is refused unless this box is ticked in the message's state.
     blocks.push(
@@ -124,7 +135,6 @@ export function approvalBlocks(r: CardRecord, approveUrl: string, mention: strin
       { type: "actions", block_id: `ack_${r.id}`, elements: [{ type: "checkboxes", action_id: ACK, options: [{ text: plain("Tick to confirm the line above", 75), value: "on" }] }] },
     );
   }
-  const label = r.button ?? (r.ack ? "Give token" : "Approve");
   const approve: any = {
     type: "button", action_id: APPROVE, value: r.id, style: risk === "danger" ? "danger" : "primary",
     text: { type: "plain_text", text: cut(`✅ ${label}`, 75), emoji: true },
@@ -145,15 +155,16 @@ export function approvalBlocks(r: CardRecord, approveUrl: string, mention: strin
 export function decidedBlocks(r: CardRecord, approveUrl: string, decision: "approved" | "rejected" | "expired", userId?: string, atMs = Date.now()): any[] {
   const who = userId && /^[UW][A-Z0-9]+$/.test(userId) ? ` by <@${userId}>` : "";
   const line = decision === "approved"
-    ? `✅ *Approved*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. It runs once.`
+    ? `✅ *Approved*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. Claude can now run it, once.`
     : decision === "rejected"
-      ? `❌ *Rejected*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. Nothing ran.`
-      : "⌛ This approval was already used, decided or expired. Nothing changed.";
+      ? `❌ *Rejected*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. Nothing ran, and Claude was told not to retry.`
+      : "⌛ This request was already decided or has expired. Nothing changed.";
   return [...detailBlocks(r, approveUrl).slice(0, -1), { type: "divider" }, { type: "section", text: { type: "mrkdwn", text: line } }];
 }
 
+// The notification text (what a phone shows): a plain question first, then the action.
 export const fallbackText = (r: CardRecord, mention: string[] = []) =>
-  `${validIds(mention).map((id) => `<@${id}> `).join("")}${cut(`Omnigate approval needed: ${r.headline ?? r.title ?? r.tool}`, 300)}`;
+  `${validIds(mention).map((id) => `<@${id}> `).join("")}${cut(`Approve? ${shortTitle(r)}${r.headline ? `: ${r.headline}` : ""}`, 300)}`;
 
 // Posts the card. Never throws: a Slack outage must not break the approval (the web link still works).
 export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; ts?: string; error?: string }> {
