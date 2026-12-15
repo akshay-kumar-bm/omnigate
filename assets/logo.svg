@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Omnigate</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E1B4B"/>
+      <stop offset="1" stop-color="#0B1120"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2DD4BF"/>
+      <stop offset="0.55" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#A78BFA"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- the O: a ring with a gap on the right, the gate every call passes through -->
+  <path d="M 362 168 A 136 136 0 1 0 362 344" fill="none" stroke="url(#ring)" stroke-width="56" stroke-linecap="round"/>
+  <!-- calls coming in through the gate -->
+  <rect x="236" y="226" width="196" height="60" rx="30" fill="url(#ring)"/>
+  <!-- the vault (keyhole) in the middle -->
+  <circle cx="190" cy="242" r="26" fill="#E0F2FE"/>
+  <path d="M 178 256 L 202 256 L 210 300 L 170 300 Z" fill="#E0F2FE"/>
+</svg>

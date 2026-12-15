@@ -3,6 +3,8 @@ import { createMcpHandler } from "agents/mcp/server";
 import { GoogleHandler } from "./google-handler";
 import { handleGateway } from "./gateway";
 import { handleSlackInteraction } from "./slack-interactions";
+import { handleSlackEvent } from "./slack-events";
+import { handleLogo } from "./logo";
 import { createServer, type Env } from "./server";
 
 export type { Env } from "./server";
@@ -19,6 +21,12 @@ export default {
     // Slack button presses on approval cards: verified by Slack's request signature, not by an OAuth token.
     const slack = await handleSlackInteraction(request, env, ctx);
     if (slack) return slack;
+    // Slack DM replies ("ok" / "no" to an approval DM): verified by Slack's request signature.
+    const slackEvent = await handleSlackEvent(request, env, ctx);
+    if (slackEvent) return slackEvent;
+    // The logo and favicon are public.
+    const logo = handleLogo(request);
+    if (logo) return logo;
     // Built lazily because the RFC 9728 resource URL comes from config (PUBLIC_URL).
     provider ??= new OAuthProvider<Env>({
       apiRoute: "/mcp",

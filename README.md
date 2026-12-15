@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="112" alt="Omnigate logo"></p>
+
 # Omnigate
 
 **Let Claude call any API, AWS service or multi-step workflow — GitHub, Notion, Gmail, Linear, Stripe, Slack, Jira, AWS and more — without ever seeing your tokens.**

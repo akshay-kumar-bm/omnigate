@@ -16,7 +16,7 @@ test("request posts a card; approve in Slack lets the waiting call through, once
     const env = testEnv();
     const r = await requestApproval(env, "api_request", args, spec);
     assert.equal(r.slack, "sent");
-    const post = slack.calls.find((c) => c.url.endsWith("/chat.postMessage"))!;
+    const post = slack.calls.find((c) => c.url.endsWith("/chat.postMessage") && c.body.channel === "C0APPROVALS")!;
     assert.equal(post.body.channel, "C0APPROVALS");
     assert.equal(post.auth, "Bearer xoxb-test");
 
