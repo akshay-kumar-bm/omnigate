@@ -2,7 +2,7 @@ name: Deploy
 
 # Deploys the Cloudflare Worker whenever main changes. The Worker's own secrets (Infisical, Google)
 # live on the Worker and are not touched by a deploy; this job needs the two Cloudflare values below.
-# The four Slack approval settings, when set as Actions secrets, are uploaded as Worker secrets with
+# The four Slack approval settings, when set as Actions secrets (the two IDs may be variables), are uploaded as Worker secrets with
 # every deploy (see docs/slack-approvals.md), so they can never be lost.
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm run typecheck
       - run: npm test
-      - name: Collect the Slack settings from Actions secrets
+      - name: Collect the Slack settings from Actions secrets and variables
         # Only the ones that are set go in the file; a missing one leaves the Worker's current value alone.
         run: |
           jq -n 'env | with_entries(select((.key | test("^SLACK_(BOT_TOKEN|SIGNING_SECRET|APPROVAL_CHANNEL|APPROVER_IDS)$")) and .value != ""))' > "$RUNNER_TEMP/worker-secrets.json"
@@ -49,8 +49,8 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_SIGNING_SECRET: ${{ secrets.SLACK_SIGNING_SECRET }}
-          SLACK_APPROVAL_CHANNEL: ${{ secrets.SLACK_APPROVAL_CHANNEL }}
-          SLACK_APPROVER_IDS: ${{ secrets.SLACK_APPROVER_IDS }}
+          SLACK_APPROVAL_CHANNEL: ${{ secrets.SLACK_APPROVAL_CHANNEL || vars.SLACK_APPROVAL_CHANNEL }}
+          SLACK_APPROVER_IDS: ${{ secrets.SLACK_APPROVER_IDS || vars.SLACK_APPROVER_IDS }}
       - run: |
           if [ "$(jq length "$RUNNER_TEMP/worker-secrets.json")" -gt 0 ]; then
             npx wrangler deploy --secrets-file "$RUNNER_TEMP/worker-secrets.json"
