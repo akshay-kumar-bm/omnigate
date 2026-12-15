@@ -7,9 +7,18 @@
 // A model cannot approve its own request: that needs a Google sign-in (done once; it leaves a 12-hour HttpOnly session
 // cookie in the human's browser) plus a one-time confirm nonce, and the confirming request must carry that cookie.
 // Some requests (handing out a token) also carry an `ack`: a checkbox the human must tick, enforced here on the server.
+//
+// Slack (optional, slack.ts): when configured, every request is also posted to a Slack channel as a card with
+// Approve / Reject. A press there records the decision (slack-interactions.ts), and a tool call that is waiting on it
+// (awaitDecision) goes on by itself, so the assistant does not have to repeat the call. The web link stays as a
+// fallback unless APPROVAL_WEB is "off".
 import type { Env } from "./server";
+import { decidedBlocks, postApprovalCard, slackConfigured, updateCard, type SlackEnv } from "./slack";
 
-type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS">;
+type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & {
+  APPROVAL_WEB?: string;          // "off": the web page shows the action but cannot approve it (Slack only)
+  APPROVAL_WAIT_SECONDS?: string; // how long a tool call waits for a Slack decision (default 45, 0 = don't wait, max 120)
+};
 
 // What the human is shown. `risk` picks the colour and wording; `ack` (if set) is a checkbox that must be ticked to approve.
 export interface ApprovalSpec {
@@ -27,7 +36,7 @@ export interface ApprovalSpec {
 // What the model is told an approval is for: the summary line and the facts, never a dump of the body.
 export const actionLines = (spec: ApprovalSpec) => [spec.headline ?? spec.title, ...(spec.headline ? [spec.title] : []), ...spec.rows.map(([k, v]) => `${k}: ${v}`)];
 
-interface ApprovalRecord {
+export interface ApprovalRecord {
   id: string;
   tool: string;
   title?: string;
@@ -41,23 +50,47 @@ interface ApprovalRecord {
   bodyBytes?: number;
   summary: string[]; // plain-text version of the rows; also what older records contain
   fp: string;
-  status: "pending" | "approved";
+  status: "pending" | "approved" | "rejected";
   approver?: string;
   created: number;
+  slack?: { channel: string; ts: string }; // the card, so it can be updated after a decision
 }
 
 // Approvals, sessions, nonces and sign-in state live in a Durable Object (strongly consistent). Workers KV is only
 // eventually consistent, so an approval made in one region could still read as "pending" elsewhere for up to a minute.
 // KV is the fallback only when the binding is absent (local tests).
-export interface Store { get(k: string): Promise<string | null>; put(k: string, v: string, ttlSeconds: number): Promise<void>; delete(k: string): Promise<void> }
+export interface Store {
+  get(k: string): Promise<string | null>;
+  put(k: string, v: string, ttlSeconds: number): Promise<void>;
+  delete(k: string): Promise<void>;
+  // Writes only if the value is still `expected`; false if it changed meanwhile.
+  swap(k: string, expected: string, v: string, ttlSeconds: number): Promise<boolean>;
+  // Resolves when the value differs from prev, or after ms (returns the current value).
+  waitChange(k: string, prev: string | null, ms: number): Promise<string | null>;
+}
 // Also used for the session vault, run_code journals and gateway sessions (all short-lived, all strongly consistent).
 export const store = (env: Pick<ApprovalEnv, "OAUTH_KV" | "APPROVAL_STORE">): Store => {
   if (env.APPROVAL_STORE) {
     const s = env.APPROVAL_STORE.get(env.APPROVAL_STORE.idFromName("global"));
-    return { get: (k) => s.get(k), put: (k, v, t) => s.put(k, v, t), delete: (k) => s.delete(k) };
+    return { get: (k) => s.get(k), put: (k, v, t) => s.put(k, v, t), delete: (k) => s.delete(k),
+      swap: (k, e, v, t) => s.swap(k, e, v, t), waitChange: (k, p, ms) => s.waitChange(k, p, ms) };
   }
   const kv = env.OAUTH_KV;
-  return { get: (k) => kv.get(k), put: (k, v, t) => kv.put(k, v, { expirationTtl: Math.max(60, t) }), delete: (k) => kv.delete(k) };
+  const get = (k: string) => kv.get(k);
+  return {
+    get, put: (k, v, t) => kv.put(k, v, { expirationTtl: Math.max(60, t) }), delete: (k) => kv.delete(k),
+    // Not atomic on KV; KV is only used in local tests.
+    swap: async (k, e, v, t) => { if ((await get(k)) !== e) return false; await kv.put(k, v, { expirationTtl: Math.max(60, t) }); return true; },
+    // Local tests only: poll.
+    waitChange: async (k, prev, ms) => {
+      const end = Date.now() + ms;
+      for (;;) {
+        const cur = await get(k);
+        if (cur !== prev || Date.now() >= end) return cur;
+        await new Promise((r) => setTimeout(r, Math.min(250, Math.max(0, end - Date.now()))));
+      }
+    },
+  };
 };
 
 const TTL_SECONDS = 15 * 60;
@@ -88,23 +121,88 @@ export const fingerprint = (tool: string, args: Record<string, unknown>) => {
   return sha256Hex(`${tool}\n${canonical(rest)}`);
 };
 
+const loadRaw = async (env: ApprovalEnv, id: string): Promise<string | null> => (ID_RE.test(id) ? store(env).get(`approval:${id}`) : null);
 const load = async (env: ApprovalEnv, id: string): Promise<ApprovalRecord | null> => {
-  if (!ID_RE.test(id)) return null;
-  const raw = await store(env).get(`approval:${id}`);
+  const raw = await loadRaw(env, id);
   return raw ? (JSON.parse(raw) as ApprovalRecord) : null;
 };
+// For the Slack handler: what a pending approval asks for (e.g. whether it has a must-tick box).
+export const peekApproval = (env: ApprovalEnv, id: string) => load(env, id);
+// Time left until the record's original expiry (at least a minute, so a late decision can still be used).
+const ttlLeft = (r: ApprovalRecord) => Math.max(60, Math.ceil((r.created + TTL_SECONDS * 1000 - Date.now()) / 1000));
 const save = (env: ApprovalEnv, r: ApprovalRecord) => store(env).put(`approval:${r.id}`, JSON.stringify(r), TTL_SECONDS);
 export const approvalUrl = (env: ApprovalEnv, id: string) => `${env.PUBLIC_URL}/approve/${id}`;
 
 export async function requestApproval(env: ApprovalEnv, tool: string, args: Record<string, unknown>, spec: ApprovalSpec) {
   const id = rand();
-  await save(env, {
+  const r: ApprovalRecord = {
     id, tool, title: spec.title, risk: spec.risk, rows: spec.rows, ack: spec.ack, button: spec.button,
     headline: spec.headline, table: spec.table, body: spec.body, bodyBytes: spec.bodyBytes,
     summary: actionLines(spec),
     fp: await fingerprint(tool, args), status: "pending", created: Date.now(),
-  });
-  return { id, url: approvalUrl(env, id), expiresInMinutes: TTL_SECONDS / 60 };
+  };
+  await save(env, r);
+  const url = approvalUrl(env, id);
+  let slack: "sent" | "failed" | undefined;
+  if (slackConfigured(env)) {
+    // Saved first, so a press that arrives before this returns finds the record.
+    const posted = await postApprovalCard(env, r, url);
+    slack = posted.ok ? "sent" : "failed";
+    if (posted.ok && posted.ts) {
+      // Only if nothing changed meanwhile (a fast press must not be overwritten).
+      const raw = await loadRaw(env, id);
+      if (raw) {
+        const cur = JSON.parse(raw) as ApprovalRecord;
+        await store(env).swap(`approval:${id}`, raw, JSON.stringify({ ...cur, slack: { channel: env.SLACK_APPROVAL_CHANNEL!, ts: posted.ts } }), ttlLeft(cur));
+      }
+    } else console.error("slack approval card not posted", posted.error);
+  }
+  return { id, url, expiresInMinutes: TTL_SECONDS / 60, slack };
+}
+
+// How long a tool call holds on for a Slack decision. Without Slack nobody is notified, so there is nothing to wait for.
+export const approvalWaitMs = (env: ApprovalEnv) => {
+  if (!slackConfigured(env)) return 0;
+  const n = Number(env.APPROVAL_WAIT_SECONDS ?? "45");
+  return Number.isFinite(n) ? Math.min(120, Math.max(0, n)) * 1000 : 45_000;
+};
+
+// Waits (one long call into the store, no polling) until the approval is decided, gone, or ms pass.
+export async function awaitDecision(env: ApprovalEnv, id: string, ms: number): Promise<"approved" | "rejected" | "pending" | "gone"> {
+  if (!ID_RE.test(id)) return "gone";
+  const key = `approval:${id}`;
+  const st = store(env);
+  const end = Date.now() + ms;
+  let raw = await st.get(key);
+  for (;;) {
+    if (!raw) return "gone";
+    const status = (JSON.parse(raw) as ApprovalRecord).status;
+    if (status !== "pending") return status;
+    const left = end - Date.now();
+    if (left <= 0) return "pending";
+    // Other writes to the record (e.g. adding the Slack ts) also wake us; loop until the status changes.
+    raw = await st.waitChange(key, raw, left);
+  }
+}
+
+// Records a decision on a pending approval. Returns the record as it was before, or why nothing changed.
+export async function decide(env: ApprovalEnv, id: string, decision: "approved" | "rejected", approver: string): Promise<{ ok: true; record: ApprovalRecord } | { ok: false; reason: "gone" | "decided"; record?: ApprovalRecord }> {
+  // Compare-and-swap, so two presses at once (Slack and the web page, or a double tap) cannot both count.
+  for (let i = 0; i < 3; i++) {
+    const raw = await loadRaw(env, id);
+    if (!raw) return { ok: false, reason: "gone" };
+    const r = JSON.parse(raw) as ApprovalRecord;
+    if (r.status !== "pending") return { ok: false, reason: "decided", record: r };
+    // As before Slack: an approval can be used within 15 minutes of the decision.
+    if (await store(env).swap(`approval:${id}`, raw, JSON.stringify({ ...r, status: decision, approver }), TTL_SECONDS)) return { ok: true, record: r };
+  }
+  return { ok: false, reason: "decided" };
+}
+
+// After a decision made on the web page, show it on the Slack card too.
+async function syncCard(env: ApprovalEnv, r: ApprovalRecord, decision: "approved" | "rejected") {
+  if (!r.slack || !slackConfigured(env)) return;
+  await updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} on the web page`, decidedBlocks(r, approvalUrl(env, r.id), decision));
 }
 
 // Single use: an approved record that matches is deleted as it is accepted.
@@ -112,7 +210,11 @@ export async function checkApproval(env: ApprovalEnv, id: string, tool: string, 
   const r = await load(env, id);
   if (!r) return { ok: false, reason: "That approval does not exist or has expired." };
   if (r.tool !== tool || r.fp !== (await fingerprint(tool, args))) return { ok: false, reason: "That approval was given for a different action. Request a new one." };
-  if (r.status !== "approved") return { ok: false, reason: `Not approved yet. Ask the user to open ${approvalUrl(env, id)} and press Approve.` };
+  if (r.status === "rejected") {
+    await store(env).delete(`approval:${id}`);
+    return { ok: false, reason: `The user rejected this action${r.approver ? ` (${r.approver})` : ""}. Do not retry it; ask the user what to do instead.` };
+  }
+  if (r.status !== "approved") return { ok: false, reason: `Not approved yet. Ask the user to ${r.slack ? "press Approve on the card in Slack, or " : ""}open ${approvalUrl(env, id)} and press Approve.` };
   await store(env).delete(`approval:${id}`);
   return { ok: true };
 }
@@ -279,6 +381,9 @@ export async function handleApprovalRequest(req: Request, env: ApprovalEnv): Pro
     if (r.status === "approved") {
       return shell("Already approved", "ok", `<p class=lead>Approved by ${esc(r.approver ?? "you")}. Tell the assistant to repeat the action.</p>${detailHtml(r)}`);
     }
+    if (r.status === "rejected") {
+      return shell("Rejected", "neutral", `<p class=lead>Rejected by ${esc(r.approver ?? "you")}. It will not run.</p>${detailHtml(r)}`);
+    }
     const session = await getSession(req, env);
     if (session) return reviewPage(env, r, session.email); // signed in: straight to the one-click page
     return startGoogle(env, url.origin, id); // first time (or session ended): Google sign-in, then back here
@@ -296,13 +401,19 @@ export async function handleApprovalRequest(req: Request, env: ApprovalEnv): Pro
     // The nonce alone is not enough: the request must also carry the session cookie of the same signed-in person.
     if (!c || c.id !== id || !session || session.email !== c.email) return message("Session expired", "neutral", "Open the approval link again.", 400);
     await store(env).delete(key);
+    if (r.status !== "pending") return message("Already decided", "neutral", "This approval was already approved or rejected (perhaps in Slack). Nothing changed.", 409);
     if (action === "deny") {
-      await store(env).delete(`approval:${id}`);
+      // Kept as "rejected" (until it expires) so a waiting call learns it was rejected instead of "not found".
+      const d = await decide(env, id, "rejected", c.email);
+      if (d.ok) await syncCard(env, r, "rejected");
       return message("Denied", "neutral", "The action was denied and will not run.");
     }
+    if (env.APPROVAL_WEB === "off") return message("Approve in Slack", "neutral", "Approvals are made with the Approve button in Slack. This page can only deny.", 403);
     // Enforced here, not in the browser: a request that needs the box ticked is not approved without it.
     if (r.ack && form.get("ack") !== "on") return reviewPage(env, r, c.email, {}, "Tick the box to confirm. Nothing was approved.");
-    await save(env, { ...r, status: "approved", approver: c.email });
+    const d = await decide(env, id, "approved", c.email);
+    if (!d.ok) return message("Already decided", "neutral", "This approval was already approved or rejected (perhaps in Slack). Nothing changed.", 409);
+    await syncCard(env, r, "approved");
     return shell(r.ack && !r.button ? "Token approved" : "Approved", "ok", `<p class=lead>Approved as ${esc(c.email)}. Tell the assistant to repeat the action. It works once, within 15 minutes.</p>${rowsHtml(r)}`);
   }
 

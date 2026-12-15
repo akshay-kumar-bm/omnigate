@@ -2,6 +2,7 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { GoogleHandler } from "./google-handler";
 import { handleGateway } from "./gateway";
+import { handleSlackInteraction } from "./slack-interactions";
 import { createServer, type Env } from "./server";
 
 export type { Env } from "./server";
@@ -15,6 +16,9 @@ export default {
     // not an MCP OAuth token, so they are handled before the OAuth provider.
     const gw = await handleGateway(request, env);
     if (gw) return gw;
+    // Slack button presses on approval cards: verified by Slack's request signature, not by an OAuth token.
+    const slack = await handleSlackInteraction(request, env, ctx);
+    if (slack) return slack;
     // Built lazily because the RFC 9728 resource URL comes from config (PUBLIC_URL).
     provider ??= new OAuthProvider<Env>({
       apiRoute: "/mcp",

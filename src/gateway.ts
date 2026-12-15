@@ -13,7 +13,7 @@
 // with the link; once approved, simply re-running the identical request goes through (the approval is bound to the
 // session and the request), so CLIs that cannot add headers work too.
 import { brokerFetch, captureValues, containsBytes, redactor, resolveSecret, type ApiCallArgs } from "./api-call";
-import { checkApproval, fingerprint, requestApproval, store } from "./approvals";
+import { approvalWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
 import { classifyAws, decodeAwsChunked, endpointFor, parseAwsSecret } from "./aws";
 import { approvalNeed, approvalSpec } from "./policy";
 import type { Env } from "./server";
@@ -136,24 +136,36 @@ async function bodyHash(bytes: Uint8Array, contentType: string): Promise<string>
   return sha(bytes);
 }
 
-type Gate = { ok: true } | { ok: false; url: string; id: string };
+type Gate = { ok: true } | { ok: false; url: string; id: string; rejected?: string };
 
 // Approval bound to the session + exact request: re-sending the identical request after approval goes through.
 async function sessionGate(env: Env, session: Session, explicitId: string | null, approvalArgs: Record<string, unknown>, spec: ReturnType<typeof approvalSpec>): Promise<Gate> {
   const st = store(env);
   const k = `gwap:${session.id}:${await fingerprint("gateway", approvalArgs)}`;
   const id = explicitId ?? (await st.get(k));
+  const wait = approvalWaitMs(env); // Slack set up: hold the request open for the press instead of failing at once
   if (id) {
-    const c = await checkApproval(env, id, "gateway", approvalArgs);
+    let c = await checkApproval(env, id, "gateway", approvalArgs);
+    if (!c.ok && /Not approved yet/.test(c.reason) && wait && (await awaitDecision(env, id, wait)) !== "pending") c = await checkApproval(env, id, "gateway", approvalArgs);
     if (c.ok) { await st.delete(k); return { ok: true }; }
     if (/Not approved yet/.test(c.reason)) return { ok: false, url: `${env.PUBLIC_URL}/approve/${id}`, id };
+    if (/rejected/.test(c.reason)) { await st.delete(k); return { ok: false, url: `${env.PUBLIC_URL}/approve/${id}`, id, rejected: c.reason }; }
   }
   const r = await requestApproval(env, "gateway", approvalArgs, spec);
   await st.put(k, r.id, 15 * 60);
+  if (r.slack === "sent" && wait) {
+    const d = await awaitDecision(env, r.id, wait);
+    if (d === "approved" || d === "rejected") {
+      const c = await checkApproval(env, r.id, "gateway", approvalArgs);
+      await st.delete(k);
+      if (c.ok) return { ok: true };
+      return { ok: false, url: r.url, id: r.id, rejected: c.reason };
+    }
+  }
   return { ok: false, url: r.url, id: r.id };
 }
 
-const approvalMessage = (g: { url: string; id: string }) =>
+const approvalMessage = (g: { url: string; id: string; rejected?: string }) => g.rejected ? g.rejected :
   `Approval required. Ask the user to open ${g.url} and approve; then run the identical request again (approval_id ${g.id}, valid 15 minutes, once).`;
 
 function awsError(code: string, message: string, status: number, json: boolean) {
@@ -233,7 +245,7 @@ async function handleHttp(req: Request, env: Env, url: URL): Promise<Response> {
     if (need) {
       const spec = approvalSpec({ ...a, body: bodyText || (body.length ? `(${body.length} bytes)` : undefined) }, need, [["Asked by", `gateway session (${session.purpose})`]]);
       const gate = await sessionGate(env, session, req.headers.get("x-approval-id"), { session: session.id, secret, method: a.method, url: a.url, body: await bodyHash(body, ct) }, spec);
-      if (!gate.ok) return httpError(428, approvalMessage(gate), { approval_required: true, approve_url: gate.url, approval_id: gate.id });
+      if (!gate.ok) return gate.rejected ? httpError(403, gate.rejected) : httpError(428, approvalMessage(gate), { approval_required: true, approve_url: gate.url, approval_id: gate.id });
       vaultOk = true;
     }
     const { res, p } = await brokerFetch(env, { ...a, _raw_body: body.length ? body : undefined, _vault_ok: vaultOk });
@@ -281,7 +293,7 @@ async function handleAws(req: Request, env: Env, url: URL, auth: string): Promis
     if (need) {
       const spec = approvalSpec({ ...a, body: bodyText || (body.length ? `(${body.length} bytes)` : undefined) }, need, [["Asked by", `gateway session (${session.purpose}), aws CLI/SDK`]]);
       const gate = await sessionGate(env, session, req.headers.get("x-approval-id"), { session: session.id, secret, method: a.method, url: a.url, target: headers["x-amz-target"] ?? "", body: await bodyHash(body, ct || (json ? "application/json" : "")) }, spec);
-      if (!gate.ok) return awsError("ApprovalRequired", approvalMessage(gate), 428, json);
+      if (!gate.ok) return gate.rejected ? awsError("AccessDenied", gate.rejected, 403, json) : awsError("ApprovalRequired", approvalMessage(gate), 428, json);
       vaultOk = true;
     }
     const { res, p } = await brokerFetch(env, { ...a, _raw_body: body.length ? body : undefined, _vault_ok: vaultOk });
