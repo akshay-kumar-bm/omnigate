@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { awaitDecision, checkApproval, requestApproval } from "../src/approvals";
 import { handleSlackEvent } from "../src/slack-events";
+import { parseReply } from "../src/slack-reply";
 import { CHANNEL, channelReply, fakeSlack, slackEventRequest, testEnv } from "./helpers";
 
 const spec = { title: "DELETE api.github.com (destructive)", risk: "danger" as const, rows: [["Secret", "GITHUB_TOKEN"]] as [string, string][], headline: "Delete repository a/b" };
@@ -10,6 +11,38 @@ const args = { secret: "GITHUB_TOKEN", url: "https://api.github.com/repos/a/b", 
 const send = async (env: any, payload: unknown) => handleSlackEvent(await slackEventRequest(payload), env);
 const cardTs = async (env: any, id: string) => JSON.parse((await env.OAUTH_KV.get(`approval:${id}`))!).slack.ts as string;
 const posts = (slack: ReturnType<typeof fakeSlack>) => slack.calls.filter((c) => c.url.endsWith("/chat.postMessage") && c.body.channel === CHANNEL);
+
+test("parseReply: short clear answers only", () => {
+  for (const t of ["ok", "OK", "Ok.", "yes!", "👍", "approve", "haan", " do  it "]) assert.equal(parseReply(t), "approved", t);
+  for (const t of ["no", "No.", "reject", "👎", "don't", "stop"]) assert.equal(parseReply(t), "rejected", t);
+  for (const t of ["ok but not that one", "maybe", "", "why?", "no idea"]) assert.equal(parseReply(t), null, t);
+});
+
+test("url_verification echoes the challenge; other paths are not handled", async () => {
+  const env = testEnv();
+  const res = await handleSlackEvent(await slackEventRequest({ type: "url_verification", challenge: "abc" }), env);
+  assert.deepEqual(await res!.json(), { challenge: "abc" });
+  assert.equal(await handleSlackEvent(new Request("https://omnigate.example/mcp"), env), null);
+});
+
+test("no DMs: one card that @-mentions the approver", async () => {
+  const slack = fakeSlack();
+  try {
+    await requestApproval(testEnv(), "api_request", args, spec);
+    assert.equal(slack.calls.filter((c) => c.url.endsWith("/conversations.open")).length, 0);
+    assert.ok(JSON.stringify(posts(slack)[0].body).includes("<@U0AKSHAY>"));
+  } finally { slack.restore(); }
+});
+
+test("a DM to the bot is ignored", async () => {
+  const slack = fakeSlack();
+  try {
+    const env = testEnv();
+    const r = await requestApproval(env, "api_request", args, spec);
+    await send(env, { type: "event_callback", event: { type: "message", channel_type: "im", channel: "D0DM", user: "U0AKSHAY", text: "ok", ts: "2000.1" } });
+    assert.equal(await awaitDecision(env, r.id, 0), "pending");
+  } finally { slack.restore(); }
+});
 
 test("the card says you can reply ok", async () => {
   const slack = fakeSlack();

@@ -39,7 +39,6 @@ export interface Env extends UploadEnv, SlackEnv {
   LOADER?: WorkerLoader; // Worker Loader binding: run_code sandboxes
   APPROVAL_WEB?: string; // "off" = only Slack can approve (the web page can still deny)
   APPROVAL_WAIT_SECONDS?: string; // how long a tool call waits for a Slack decision (default 45; 0 = return at once)
-  SLACK_APPROVAL_DM?: string; // "on" = also DM each approver (answer there with ok / no)
 }
 
 const ok = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] }); // compact: indentation costs tokens

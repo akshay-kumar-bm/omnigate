@@ -64,18 +64,12 @@ oauth_config:
       - chat:write
       - groups:history
       - channels:history
-      - im:write
-      - im:history
-  app_home:
-    messages_tab_enabled: true
-    messages_tab_read_only_enabled: false
 settings:
   event_subscriptions:
     request_url: <PUBLIC_URL>/slack/events
     bot_events:
       - message.groups
       - message.channels
-      - message.im
   interactivity:
     is_enabled: true
     request_url: <PUBLIC_URL>/slack/interactions
@@ -86,8 +80,7 @@ settings:
 
 Then **Install to Workspace**. `chat:write` posts and updates the cards. `groups:history` (private channel) or
 `channels:history` (public channel) with the matching `message.groups` / `message.channels` event lets you approve
-by writing *ok* in the channel; `im:write`, `im:history` and `message.im` are only for the optional DMs (below).
-Without them the buttons work as before.
+by writing *ok* in the channel. Without them the buttons work as before.
 
 ### 3. Invite the app to the channel
 
@@ -165,12 +158,6 @@ To turn it on in an existing app (api.slack.com/apps → your app):
    public one), then **Reinstall to Workspace**. If the reinstall shows a new bot token, update `SLACK_BOT_TOKEN`.
 2. **Event Subscriptions**: Request URL `<PUBLIC_URL>/slack/events` (it should show Verified), and under **Subscribe to
    bot events** add `message.groups` (private) or `message.channels` (public). Save.
-
-### Optional: a DM per request
-
-Set the Worker variable `SLACK_APPROVAL_DM=on` to also send each request to every approver as a DM from the bot,
-answered the same way (`ok` / `no`, a thread reply for an older one). The channel card then does not @-mention you as
-well. Needs `im:write`, `im:history`, the App Home **Messages Tab** and the `message.im` event.
 
 ## Notes
 

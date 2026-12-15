@@ -167,7 +167,7 @@ export function decidedBlocks(r: CardRecord, approveUrl: string, decision: "appr
 export const fallbackText = (r: CardRecord, mention: string[] = []) =>
   `${validIds(mention).map((id) => `<@${id}> `).join("")}${cut(`Approve? ${shortTitle(r)}${r.headline ? `: ${r.headline}` : ""}`, 300)}`;
 
-// Posts the card (with `mention`, @-mentions the approvers; off when they already got a DM). Never throws: a Slack outage must not break the approval (the web link still works).
+// Posts the card (with `mention`, @-mentions the approvers so Slack pings them). Never throws: a Slack outage must not break the approval (the web link still works).
 export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch, mention = true): Promise<{ ok: boolean; ts?: string; error?: string }> {
   if (!slackConfigured(env)) return { ok: false, error: "not_configured" };
   try {
