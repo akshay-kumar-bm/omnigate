@@ -82,7 +82,20 @@ In the channel, type `/invite @Omnigate` (a bot can only post where it is a memb
 Click your profile picture → **Profile** → the **⋮** menu → **Copy member ID** (`U...`). Several approvers: list them
 separated by commas.
 
-### 5. Store the settings in Infisical
+### 5. Store the settings
+
+Pick one place. A value set on the Worker always wins over Infisical.
+
+**GitHub (recommended when you deploy from GitHub):** in the repo, open Settings > Secrets and variables > Actions >
+Secrets and add `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_APPROVAL_CHANNEL` and `SLACK_APPROVER_IDS`. Every
+deploy uploads them as Worker secrets (`wrangler deploy --secrets-file`), so a deploy can never wipe them. Run the Deploy
+workflow once (Actions > Deploy > Run workflow) to apply them without a code change.
+
+**Cloudflare:** add them on the Worker as type **Secret** (not Text) and press Deploy, not "Save version".
+
+**Infisical:** see below.
+
+#### Infisical
 
 Omnigate reads the four settings from Infisical, next to its other credentials, so a deploy never touches them. In the
 Infisical dashboard, open the project Omnigate uses, environment `dev` (`DEFAULT_ENVIRONMENT`), and create a folder
