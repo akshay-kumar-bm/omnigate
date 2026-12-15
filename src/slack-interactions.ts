@@ -3,7 +3,7 @@
 // channel, that the presser is one of SLACK_APPROVER_IDS, and (for requests with a must-tick box) that the box is
 // ticked. Then it records the decision and updates the card. It never runs the action itself: the waiting tool call
 // (or the assistant's repeat call with approval_id) does, through the usual checkApproval.
-import { approvalUrl, decide, peekApproval } from "./approvals";
+import { approvalUrl, decide, peekApproval, syncCard } from "./approvals";
 import { ACK, APPROVE, REJECT, DETAILS, ackTicked, approvalChannel, approverIds, decidedBlocks, signingSecret, slackConfigured, updateCard, verifySlackSignature } from "./slack";
 import { loadSlackSettings } from "./slack-secrets";
 import type { Env } from "./server";
@@ -56,7 +56,11 @@ export async function handleSlackInteraction(req: Request, env: Env, ctx?: Execu
   const d = await decide(env, id, decision, `slack:${userId}`);
   let update: Promise<void> | undefined;
   if (d.ok && ts) {
-    update = updateCard(env, channel, ts, `Omnigate approval ${decision}`, decidedBlocks(d.record, approvalUrl(env, d.record.id), decision, userId));
+    update = Promise.all([
+      updateCard(env, channel, ts, `Omnigate approval ${decision}`, decidedBlocks(d.record, approvalUrl(env, d.record.id), decision, userId)),
+      // The DMs sent for the same request stop asking for a reply.
+      syncCard(env, d.record, decision, "", true),
+    ]).then(() => undefined);
   } else if (!d.ok && d.reason === "gone" && ts) {
     // Expired or used: take the buttons off so nobody presses them again. (A decided card was updated when decided.)
     update = updateCard(env, channel, ts, "Omnigate approval expired", [{ type: "section", text: { type: "mrkdwn", text: "⌛ This approval expired or was already used. Nothing changed." } }]);

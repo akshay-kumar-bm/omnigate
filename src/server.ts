@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { serverIcons } from "./logo";
 import { z } from "zod";
 import { apiRequestShape } from "./api-schema";
 import { infisical } from "./infisical";
@@ -80,7 +81,8 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
     {
       name: "omnigate",
       title: "Omnigate",
-      version: "0.3.0",
+      version: "0.4.0",
+      icons: serverIcons(env.PUBLIC_URL),
       description: "One gateway for every API, AWS and multi-step task: calls, code and CLIs with credentials kept in a vault, approvals for risky actions. You never see the tokens.",
     },
     { instructions: INSTRUCTIONS },

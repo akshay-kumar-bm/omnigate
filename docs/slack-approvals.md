@@ -62,7 +62,16 @@ oauth_config:
   scopes:
     bot:
       - chat:write
+      - im:write
+      - im:history
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
 settings:
+  event_subscriptions:
+    request_url: <PUBLIC_URL>/slack/events
+    bot_events:
+      - message.im
   interactivity:
     is_enabled: true
     request_url: <PUBLIC_URL>/slack/interactions
@@ -71,7 +80,8 @@ settings:
   token_rotation_enabled: false
 ```
 
-Then **Install to Workspace**. Only `chat:write` is needed: the app posts cards and updates its own cards, nothing else.
+Then **Install to Workspace**. `chat:write` posts and updates the cards; `im:write` and `im:history` and the
+`message.im` event are only for approving by DM reply (below). Without them the cards work as before.
 
 ### 3. Invite the app to the channel
 
@@ -130,6 +140,27 @@ deployed (merging to `main` deploys it).
 
 Ask the assistant to do something that needs approval, e.g. delete a test Notion page. A card should arrive in the
 channel within a second or two. Press Approve and the assistant's call should return the result on its own.
+
+## Approve from the phone notification (DM reply)
+
+Each request is also sent to every approver as a direct message from the Omnigate bot. On Android, the notification
+has a **Reply** box: type `ok` to approve or `no` to reject, without opening Slack (like replying to a WhatsApp
+message). In Slack itself, a reply in the DM does the same.
+
+- Only short answers count (`ok`, `yes`, `👍`, `no`, `reject`, ...). Anything else gets a hint and changes nothing.
+- A plain reply answers the newest request in the DM. When a newer one arrives, the older DM says so; answer the older
+  one by replying in its thread, or with the card.
+- Requests with a must-tick box (tokens, gateway, `set_secret`) can be rejected by reply but approved only on the card.
+- The reply is checked like a button press: Slack's signature, the sender must be in `SLACK_APPROVER_IDS`, and it must
+  be the DM the request was sent to. When a DM goes out, the channel card does not @-mention you as well.
+
+To turn it on in an existing app (api.slack.com/apps → your app):
+1. **OAuth & Permissions** → Bot Token Scopes: add `im:write` and `im:history`, then **Reinstall to Workspace**. If
+   the reinstall shows a new bot token, update `SLACK_BOT_TOKEN`.
+2. **App Home** → Show Tabs: turn on the **Messages Tab** and tick **Allow users to send Slash commands and messages
+   from the messages tab**.
+3. **Event Subscriptions**: turn on, Request URL `<PUBLIC_URL>/slack/events` (it should show Verified), and under
+   **Subscribe to bot events** add `message.im`. Save.
 
 ## Notes
 

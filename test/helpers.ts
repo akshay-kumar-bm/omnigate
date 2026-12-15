@@ -26,7 +26,9 @@ export function testEnv(extra: Record<string, unknown> = {}) {
 }
 
 // Replaces globalThis.fetch with a fake Slack API that records every call.
-export function fakeSlack() {
+// conversations.open answers with the DM channel D0DM (or missing_scope with { dms: false }).
+export const DM = "D0DM";
+export function fakeSlack(opts: { dms?: boolean } = {}) {
   const calls: { url: string; body: any; auth: string | null }[] = [];
   let ts = 1000;
   const original = globalThis.fetch;
@@ -34,6 +36,9 @@ export function fakeSlack() {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     calls.push({ url, body, auth: new Headers(init?.headers).get("authorization") });
+    const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+    if (url.endsWith("/conversations.open")) return json(opts.dms === false ? { ok: false, error: "missing_scope" } : { ok: true, channel: { id: DM } });
+    if (url.endsWith("/chat.postMessage")) return json({ ok: true, ts: `${ts++}.000100`, channel: body?.channel });
     if (url.startsWith("https://slack.com/api/")) return new Response(JSON.stringify({ ok: true, ts: `${ts++}.000100`, channel: CHANNEL }), { headers: { "content-type": "application/json" } });
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
@@ -64,5 +69,23 @@ export function pressPayload(actionId: string, approvalId: string, opts: { user?
     container: { type: "message", channel_id: opts.channel ?? CHANNEL, message_ts: "1000.000100" },
     actions: [{ action_id: actionId, value: approvalId, type: "button" }],
     state: { values: opts.ack ? { [`ack_${approvalId}`]: { omnigate_ack: { type: "checkboxes", selected_options: [{ value: "on" }] } } } : {} },
+  };
+}
+
+// A signed Events API request (JSON body), e.g. a DM reply.
+export async function slackEventRequest(payload: unknown, opts: { secret?: string; ts?: number; retry?: boolean } = {}) {
+  const body = JSON.stringify(payload);
+  const ts = String(opts.ts ?? Math.floor(Date.now() / 1000));
+  const sig = `v0=${await hmacHex(opts.secret ?? SIGNING_SECRET, `v0:${ts}:${body}`)}`;
+  return new Request("https://omnigate.example/slack/events", {
+    method: "POST", body,
+    headers: { "content-type": "application/json", "x-slack-request-timestamp": ts, "x-slack-signature": sig, ...(opts.retry ? { "x-slack-retry-num": "1" } : {}) },
+  });
+}
+
+export function dmReply(text: string, opts: { user?: string; channel?: string; thread_ts?: string; bot?: boolean } = {}) {
+  return {
+    type: "event_callback",
+    event: { type: "message", channel_type: "im", channel: opts.channel ?? DM, user: opts.user ?? APPROVER, text, ts: "2000.000100", ...(opts.thread_ts ? { thread_ts: opts.thread_ts } : {}), ...(opts.bot ? { bot_id: "B0BOT" } : {}) },
   };
 }

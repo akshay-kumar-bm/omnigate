@@ -166,14 +166,14 @@ export function decidedBlocks(r: CardRecord, approveUrl: string, decision: "appr
 export const fallbackText = (r: CardRecord, mention: string[] = []) =>
   `${validIds(mention).map((id) => `<@${id}> `).join("")}${cut(`Approve? ${shortTitle(r)}${r.headline ? `: ${r.headline}` : ""}`, 300)}`;
 
-// Posts the card. Never throws: a Slack outage must not break the approval (the web link still works).
-export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; ts?: string; error?: string }> {
+// Posts the card (with `mention`, @-mentions the approvers; off when they already got a DM). Never throws: a Slack outage must not break the approval (the web link still works).
+export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch, mention = true): Promise<{ ok: boolean; ts?: string; error?: string }> {
   if (!slackConfigured(env)) return { ok: false, error: "not_configured" };
   try {
     const res = await fetcher("https://slack.com/api/chat.postMessage", {
       method: "POST",
       headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${botToken(env)}` },
-      body: JSON.stringify({ channel: approvalChannel(env), text: fallbackText(r, approverIds(env)), blocks: approvalBlocks(r, approveUrl, approverIds(env)), unfurl_links: false, unfurl_media: false }),
+      body: JSON.stringify({ channel: approvalChannel(env), text: fallbackText(r, mention ? approverIds(env) : []), blocks: approvalBlocks(r, approveUrl, mention ? approverIds(env) : []), unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(5000),
     });
     const j = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
