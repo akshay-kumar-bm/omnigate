@@ -82,6 +82,16 @@ export const infisical = {
       }
     }
   },
+  // Server-side use only (Slack approval settings, slack-secrets.ts): name -> value for the secrets directly in one
+  // folder. Values must never be returned to the MCP client.
+  listSecretValues: async (env: InfisicalEnv, q: { projectId: string; environment: string; secretPath: string }): Promise<Map<string, string>> => {
+    const r = await call(env, "GET", "/api/v4/secrets", {
+      query: { ...q, recursive: "false", viewSecretValue: "true", expandSecretReferences: "false", includeImports: "false" },
+    });
+    const out = new Map<string, string>();
+    for (const x of r.secrets ?? []) if (typeof x.secretValue === "string" && x.secretValue) out.set(x.secretKey, x.secretValue);
+    return out;
+  },
   // Folders of every secret with this exact name (value never requested). Used when a caller omits the path.
   findSecretPaths: async (env: InfisicalEnv, name: string, q: { projectId: string; environment: string }): Promise<string[]> =>
     (await infisical.secretIndex(env, q)).get(name) ?? [],

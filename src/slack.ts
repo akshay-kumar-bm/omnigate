@@ -6,8 +6,9 @@
 // Pure helpers only (no Cloudflare imports), so they run under Node in the tests.
 
 export interface SlackEnv {
-  SLACK_BOT_TOKEN?: string;        // xoxb-..., scope chat:write (Worker secret)
-  SLACK_SIGNING_SECRET?: string;   // the Slack app's signing secret (Worker secret)
+  // Each of these four can be a Worker variable/secret or a secret in Infisical's /slack folder (slack-secrets.ts).
+  SLACK_BOT_TOKEN?: string;        // xoxb-..., scope chat:write
+  SLACK_SIGNING_SECRET?: string;   // the Slack app's signing secret
   SLACK_APPROVAL_CHANNEL?: string; // channel id (C...), where cards are posted and the only channel whose buttons count
   SLACK_APPROVER_IDS?: string;     // comma-separated Slack user ids (U...) allowed to press Approve / Reject
 }
@@ -33,11 +34,20 @@ export const REJECT = "omnigate_reject";
 export const ACK = "omnigate_ack";
 export const DETAILS = "omnigate_details";
 
+// Settings read from Infisical (slack-secrets.ts), kept per isolate. A Worker variable or secret of the same name wins.
+type SlackSettings = { [K in keyof SlackEnv]?: string };
+let fromInfisical: SlackSettings = {};
+export const setSlackSettingsFromInfisical = (v: SlackSettings) => { fromInfisical = { ...v }; };
+const setting = (env: SlackEnv, k: keyof SlackEnv) => env[k] || fromInfisical[k] || undefined;
+export const botToken = (env: SlackEnv) => setting(env, "SLACK_BOT_TOKEN");
+export const signingSecret = (env: SlackEnv) => setting(env, "SLACK_SIGNING_SECRET");
+export const approvalChannel = (env: SlackEnv) => setting(env, "SLACK_APPROVAL_CHANNEL");
+
 export const slackConfigured = (env: SlackEnv) =>
-  !!(env.SLACK_BOT_TOKEN && env.SLACK_SIGNING_SECRET && env.SLACK_APPROVAL_CHANNEL && approverIds(env).length);
+  !!(botToken(env) && signingSecret(env) && approvalChannel(env) && approverIds(env).length);
 
 export const approverIds = (env: SlackEnv) =>
-  (env.SLACK_APPROVER_IDS ?? "").split(",").map((s) => s.trim()).filter((s) => /^[UW][A-Z0-9]{2,}$/.test(s));
+  (setting(env, "SLACK_APPROVER_IDS") ?? "").split(",").map((s) => s.trim()).filter((s) => /^[UW][A-Z0-9]{2,}$/.test(s));
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const plain = (text: string, n = 3000) => ({ type: "plain_text" as const, text: cut(text || " ", n), emoji: false });
@@ -151,8 +161,8 @@ export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl:
   try {
     const res = await fetcher("https://slack.com/api/chat.postMessage", {
       method: "POST",
-      headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
-      body: JSON.stringify({ channel: env.SLACK_APPROVAL_CHANNEL, text: fallbackText(r, approverIds(env)), blocks: approvalBlocks(r, approveUrl, approverIds(env)), unfurl_links: false, unfurl_media: false }),
+      headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${botToken(env)}` },
+      body: JSON.stringify({ channel: approvalChannel(env), text: fallbackText(r, approverIds(env)), blocks: approvalBlocks(r, approveUrl, approverIds(env)), unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(5000),
     });
     const j = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
@@ -167,7 +177,7 @@ export async function updateCard(env: SlackEnv, channel: string, ts: string, tex
   try {
     await fetcher("https://slack.com/api/chat.update", {
       method: "POST",
-      headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
+      headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${botToken(env)}` },
       body: JSON.stringify({ channel, ts, text, blocks }),
       signal: AbortSignal.timeout(5000),
     });

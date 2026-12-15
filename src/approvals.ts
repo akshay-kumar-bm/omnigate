@@ -13,9 +13,10 @@
 // (awaitDecision) goes on by itself, so the assistant does not have to repeat the call. The web link stays as a
 // fallback unless APPROVAL_WEB is "off".
 import type { Env } from "./server";
-import { decidedBlocks, postApprovalCard, slackConfigured, updateCard, type SlackEnv } from "./slack";
+import { approvalChannel, decidedBlocks, postApprovalCard, slackConfigured, updateCard, type SlackEnv } from "./slack";
+import { loadSlackSettings, type SlackLoadEnv } from "./slack-secrets";
 
-type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & {
+type ApprovalEnv = Pick<Env, "OAUTH_KV" | "APPROVAL_STORE" | "PUBLIC_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "ALLOWED_EMAILS"> & SlackEnv & SlackLoadEnv & {
   APPROVAL_WEB?: string;          // "off": the web page shows the action but cannot approve it (Slack only)
   APPROVAL_WAIT_SECONDS?: string; // how long a tool call waits for a Slack decision (default 45, 0 = don't wait, max 120)
 };
@@ -144,6 +145,7 @@ export async function requestApproval(env: ApprovalEnv, tool: string, args: Reco
   await save(env, r);
   const url = approvalUrl(env, id);
   let slack: "sent" | "failed" | undefined;
+  await loadSlackSettings(env);
   if (slackConfigured(env)) {
     // Saved first, so a press that arrives before this returns finds the record.
     const posted = await postApprovalCard(env, r, url);
@@ -153,14 +155,20 @@ export async function requestApproval(env: ApprovalEnv, tool: string, args: Reco
       const raw = await loadRaw(env, id);
       if (raw) {
         const cur = JSON.parse(raw) as ApprovalRecord;
-        await store(env).swap(`approval:${id}`, raw, JSON.stringify({ ...cur, slack: { channel: env.SLACK_APPROVAL_CHANNEL!, ts: posted.ts } }), ttlLeft(cur));
+        await store(env).swap(`approval:${id}`, raw, JSON.stringify({ ...cur, slack: { channel: approvalChannel(env)!, ts: posted.ts } }), ttlLeft(cur));
       }
-    } else console.error("slack approval card not posted", posted.error);
+    } else {
+      console.error("slack approval card not posted", posted.error);
+      // A revoked or rotated bot token: read Infisical again next time (at most once a minute).
+      if (/auth|token|account_inactive/.test(posted.error ?? "")) void loadSlackSettings(env, { refresh: true });
+    }
   }
   return { id, url, expiresInMinutes: TTL_SECONDS / 60, slack };
 }
 
 // How long a tool call holds on for a Slack decision. Without Slack nobody is notified, so there is nothing to wait for.
+// Loads the Slack settings from Infisical first if needed (cached per isolate).
+export const slackWaitMs = async (env: ApprovalEnv) => { await loadSlackSettings(env); return approvalWaitMs(env); };
 export const approvalWaitMs = (env: ApprovalEnv) => {
   if (!slackConfigured(env)) return 0;
   const n = Number(env.APPROVAL_WAIT_SECONDS ?? "45");
@@ -201,7 +209,9 @@ export async function decide(env: ApprovalEnv, id: string, decision: "approved" 
 
 // After a decision made on the web page, show it on the Slack card too.
 async function syncCard(env: ApprovalEnv, r: ApprovalRecord, decision: "approved" | "rejected") {
-  if (!r.slack || !slackConfigured(env)) return;
+  if (!r.slack) return;
+  await loadSlackSettings(env);
+  if (!slackConfigured(env)) return;
   await updateCard(env, r.slack.channel, r.slack.ts, `Omnigate approval ${decision} on the web page`, decidedBlocks(r, approvalUrl(env, r.id), decision));
 }
 

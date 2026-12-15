@@ -15,7 +15,7 @@ import { z } from "zod";
 import { apiRequestSchema } from "./api-schema";
 import { callApi, resolveSecret, withSecretCache, type ApiCallArgs, type ApiCallEnv } from "./api-call";
 import { buildAwsCall, endpointFor, parseAwsSecret, xmlToJson } from "./aws";
-import { actionLines, approvalWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
+import { actionLines, slackWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
 import { approvalNeed, approvalSpec } from "./policy";
 import { isVaultName, vaultDelete, vaultList } from "./vault";
 import type { Env } from "./server";
@@ -279,7 +279,7 @@ const AUTO_WALL_MS = 50_000;
 // press (APPROVAL_WAIT_SECONDS in total) and resumes the run itself, so an approved run finishes in this same call.
 // A rejected step is resumed too: the run then fails at that step with the rejection, and nothing after it runs.
 export async function runCodeWaitingForSlack(env: Env, ctx: ExecutionContext | undefined, a: RunArgs) {
-  const wait = approvalWaitMs(env);
+  const wait = await slackWaitMs(env);
   // The assistant repeating a resume before the press: wait here too instead of pausing again at once.
   if (wait && a.approval_id && (await awaitDecision(env, a.approval_id, wait)) === "pending") return runCode(env, ctx, a);
   let r: any = await runCode(env, ctx, a);

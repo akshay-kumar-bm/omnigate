@@ -5,7 +5,7 @@ import { infisical } from "./infisical";
 import { approvedHosts, callApi } from "./api-call";
 import { approvalNeed, approvalSpec } from "./policy";
 import { draftHeaderRows, gmailDraftSendId, type Row } from "./preview";
-import { actionLines, approvalWaitMs, awaitDecision, checkApproval, requestApproval, type ApprovalSpec } from "./approvals";
+import { actionLines, approvalWaitMs, slackWaitMs, awaitDecision, checkApproval, requestApproval, type ApprovalSpec } from "./approvals";
 import type { SlackEnv } from "./slack";
 import { agentConfigured, mintAgentToken, probeAccess, type AccessSummary } from "./temp-token";
 import { AGENT_IDENTITY_SETUP, usage } from "./guide";
@@ -99,9 +99,10 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
       const approvalId = typeof args.approval_id === "string" ? args.approval_id : undefined;
       if (approvalId) {
         let c = await checkApproval(env, approvalId, tool, args);
-        if (!c.ok && /Not approved yet/.test(c.reason) && approvalWaitMs(env)) {
+        const w = c.ok ? 0 : await slackWaitMs(env);
+        if (!c.ok && /Not approved yet/.test(c.reason) && w) {
           // Repeated before the press: wait for it again rather than bouncing straight back.
-          if ((await awaitDecision(env, approvalId, approvalWaitMs(env))) !== "pending") c = await checkApproval(env, approvalId, tool, args);
+          if ((await awaitDecision(env, approvalId, w)) !== "pending") c = await checkApproval(env, approvalId, tool, args);
         }
         return c.ok ? null : fail(new Error(c.reason));
       }
