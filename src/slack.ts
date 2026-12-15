@@ -64,32 +64,49 @@ export async function verifySlackSignature(signingSecret: string, timestamp: str
 const rowsOf = (r: CardRecord) =>
   r.rows ?? r.summary.map((l) => { const i = l.indexOf(": "); return (i > 0 ? [l.slice(0, i), l.slice(i + 2)] : ["", l]) as [string, string]; });
 
-const EYEBROW = { danger: "Destructive action", token: "Token request", write: "Write request" } as const;
+const EYEBROW = { danger: "Destructive", token: "Token request", write: "Write" } as const;
+const ICON = { danger: "🔴", token: "🔑", write: "🟡" } as const;
+
+// Escapes text for mrkdwn so that user-controlled text cannot mention people, ping channels or make links
+// (Slack only parses those inside < >, which become &lt; &gt; here).
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const validIds = (ids: string[]) => ids.filter((id) => /^[UW][A-Z0-9]{2,}$/.test(id));
 
 // What the card shows about the action: never a request body or secret value, only the same rows the web page shows,
-// each cut short. All user-controlled text goes in plain_text, so it cannot mention people or make links.
+// each cut short. User-controlled text is plain_text, escaped mrkdwn or rich_text, so it cannot mention people or make links.
+// Layout: title, the action itself in a code box, a two-column grid of the remaining details, then a small footer.
 function detailBlocks(r: CardRecord, approveUrl: string): any[] {
   const risk = r.risk ?? "danger";
-  const blocks: any[] = [
-    { type: "header", text: plain(`${risk === "danger" ? "⚠️ " : ""}${r.title ?? "Approve this action?"}`, 150) },
-    { type: "context", elements: [plain(`${EYEBROW[risk]} · ${r.tool}`, 300)] },
-  ];
-  if (r.headline && r.headline !== r.title) blocks.push({ type: "section", text: plain(r.headline, 1000) });
-  const rows = rowsOf(r);
+  const blocks: any[] = [{ type: "header", text: plain(`${ICON[risk]} ${r.title ?? "Approve this action?"}`, 150) }];
+  const headline = r.headline && r.headline !== r.title ? cut(r.headline, 1000) : "";
+  if (headline) {
+    blocks.push({ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: headline }] }] });
+  }
+  // Rows that only repeat the action shown above (e.g. "Request: DELETE host", "Path: /x") are left out; warnings never are.
+  const rows = rowsOf(r).filter((x) => x[2] === "warn" || !headline || !x[1] || !headline.includes(x[1]));
   for (let i = 0; i < rows.length && i < 20; i += 10) {
-    blocks.push({ type: "section", fields: rows.slice(i, i + 10).map((x) => plain(`${x[2] === "warn" ? "⚠️ " : ""}${x[0] ? `${x[0]}: ` : ""}${x[1]}`, 500)) });
+    blocks.push({
+      type: "section",
+      fields: rows.slice(i, i + 10).map((x) => ({
+        type: "mrkdwn",
+        text: cut(`${x[0] ? `*${esc(x[0])}*\n` : ""}${x[2] === "warn" ? "⚠️ " : ""}${esc(x[1])}`, 500),
+      })),
+    });
   }
   const more = [rows.length > 20 ? `${rows.length - 20} more lines` : "", r.table ? r.table.caption : "", r.bodyBytes ? `request body ${(r.bodyBytes / 1024).toFixed(1)} KB` : ""].filter(Boolean);
   blocks.push({
     type: "context",
-    elements: [{ type: "mrkdwn", text: `${more.length ? `${cut(more.join(" · ").replace(/[&<>]/g, ""), 300)} · ` : ""}<${approveUrl}|Full details> · expires <!date^${Math.floor((r.created + 15 * 60_000) / 1000)}^{time}|in 15 minutes> · works once` }],
+    elements: [{ type: "mrkdwn", text: `${EYEBROW[risk]} · ${esc(cut(r.tool, 60))}${more.length ? ` · ${esc(cut(more.join(" · "), 300))}` : ""} · <${approveUrl}|Full details> · expires <!date^${Math.floor((r.created + 15 * 60_000) / 1000)}^{time}|in 15 minutes> · works once` }],
   });
   return blocks;
 }
 
-export function approvalBlocks(r: CardRecord, approveUrl: string): any[] {
+// `mention`: approver user ids to @-mention, so Slack pings them even when the channel is muted for bot messages.
+export function approvalBlocks(r: CardRecord, approveUrl: string, mention: string[] = []): any[] {
   const risk = r.risk ?? "danger";
   const blocks = detailBlocks(r, approveUrl);
+  const ids = validIds(mention);
+  if (ids.length) blocks.splice(1, 0, { type: "section", text: { type: "mrkdwn", text: `${ids.map((id) => `<@${id}>`).join(" ")} Omnigate is waiting for your approval.` } });
   if (r.ack) {
     // Enforced by the server: Approve is refused unless this box is ticked in the message's state.
     blocks.push(
@@ -97,18 +114,20 @@ export function approvalBlocks(r: CardRecord, approveUrl: string): any[] {
       { type: "actions", block_id: `ack_${r.id}`, elements: [{ type: "checkboxes", action_id: ACK, options: [{ text: plain("Tick to confirm the line above", 75), value: "on" }] }] },
     );
   }
+  const label = r.button ?? (r.ack ? "Give token" : "Approve");
   const approve: any = {
     type: "button", action_id: APPROVE, value: r.id, style: risk === "danger" ? "danger" : "primary",
-    text: plain(r.button ?? (r.ack ? "Give token" : "Approve"), 75),
+    text: { type: "plain_text", text: cut(`✅ ${label}`, 75), emoji: true },
   };
   if (risk !== "write") {
     approve.confirm = {
       title: plain("Are you sure?", 100),
       text: plain(risk === "token" ? "Whoever holds the token can use it until it expires." : "This change can't be undone.", 300),
-      confirm: plain(approve.text.text, 30), deny: plain("Cancel", 30), style: risk === "danger" ? "danger" : "primary",
+      confirm: plain(cut(label, 30), 30), deny: plain("Cancel", 30), style: risk === "danger" ? "danger" : "primary",
     };
   }
-  blocks.push({ type: "actions", block_id: `act_${r.id}`, elements: [approve, { type: "button", action_id: REJECT, value: r.id, text: plain("Reject", 75) }] });
+  blocks.push({ type: "divider" });
+  blocks.push({ type: "actions", block_id: `act_${r.id}`, elements: [approve, { type: "button", action_id: REJECT, value: r.id, text: { type: "plain_text", text: "❌ Reject", emoji: true } }] });
   return blocks;
 }
 
@@ -116,14 +135,15 @@ export function approvalBlocks(r: CardRecord, approveUrl: string): any[] {
 export function decidedBlocks(r: CardRecord, approveUrl: string, decision: "approved" | "rejected" | "expired", userId?: string, atMs = Date.now()): any[] {
   const who = userId && /^[UW][A-Z0-9]+$/.test(userId) ? ` by <@${userId}>` : "";
   const line = decision === "approved"
-    ? `✅ Approved${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. The assistant carries on (or repeats the call) once.`
+    ? `✅ *Approved*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. It runs once.`
     : decision === "rejected"
-      ? `❌ Rejected${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. Nothing ran.`
+      ? `❌ *Rejected*${who} at <!date^${Math.floor(atMs / 1000)}^{time}|now>. Nothing ran.`
       : "⌛ This approval was already used, decided or expired. Nothing changed.";
-  return [...detailBlocks(r, approveUrl).slice(0, -1), { type: "section", text: { type: "mrkdwn", text: line } }];
+  return [...detailBlocks(r, approveUrl).slice(0, -1), { type: "divider" }, { type: "section", text: { type: "mrkdwn", text: line } }];
 }
 
-export const fallbackText = (r: CardRecord) => cut(`Omnigate approval needed: ${r.headline ?? r.title ?? r.tool}`, 300);
+export const fallbackText = (r: CardRecord, mention: string[] = []) =>
+  `${validIds(mention).map((id) => `<@${id}> `).join("")}${cut(`Omnigate approval needed: ${r.headline ?? r.title ?? r.tool}`, 300)}`;
 
 // Posts the card. Never throws: a Slack outage must not break the approval (the web link still works).
 export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl: string, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; ts?: string; error?: string }> {
@@ -132,7 +152,7 @@ export async function postApprovalCard(env: SlackEnv, r: CardRecord, approveUrl:
     const res = await fetcher("https://slack.com/api/chat.postMessage", {
       method: "POST",
       headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
-      body: JSON.stringify({ channel: env.SLACK_APPROVAL_CHANNEL, text: fallbackText(r), blocks: approvalBlocks(r, approveUrl), unfurl_links: false, unfurl_media: false }),
+      body: JSON.stringify({ channel: env.SLACK_APPROVAL_CHANNEL, text: fallbackText(r, approverIds(env)), blocks: approvalBlocks(r, approveUrl, approverIds(env)), unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(5000),
     });
     const j = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
