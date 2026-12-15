@@ -441,6 +441,8 @@ allow: POST sheets.googleapis.com/v4/spreadsheets/<sheet id>/values/*:append
 
 An approval works **once**, only for **that exact action**, and expires after **15 minutes**. Claude can't approve for you: it never has your browser session.
 
+**Approve from Slack (optional).** Set up a small Slack app and every approval also arrives in a Slack channel as a card with **Approve** / **Reject**. Tap Approve and Claude's waiting call goes on by itself, in the same call: no link, no sign-in, no "go on" message. Only the Slack users you list can press the buttons; button presses are checked against Slack's signature. The web link stays as a fallback. Setup and the app manifest: [docs/slack-approvals.md](docs/slack-approvals.md).
+
 ---
 
 ## Big files and binary output

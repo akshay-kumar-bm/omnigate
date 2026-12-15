@@ -23,7 +23,8 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 - `src/destructive.ts`: best-effort detection of destructive api_request calls beyond HTTP DELETE.
 - `src/preview.ts`: what the approval page shows for an api_request (pure; decodes Gmail RFC 822 messages; `summarizeRequest`: the summary line, preview table and full body).
 - `src/shape.ts`: `sampleOf` (shape of a big value) and `pick` (JSONPath subset) for run_code responses.
-- `src/approvals.ts`: approval records (Durable Object `ApprovalStore`, strongly consistent; KV only as a test fallback), the `/approve/*` pages, and the approval Google sign-in via `/callback` (state `ap.*`).
+- `src/approvals.ts`: approval records (Durable Object `ApprovalStore`, strongly consistent; KV only as a test fallback), the `/approve/*` pages, and the approval Google sign-in via `/callback` (state `ap.*`). Also `awaitDecision` (one long `waitChange` call into the DO, woken by the decision) and `decide` (compare-and-swap).
+- `src/slack.ts` / `src/slack-interactions.ts`: optional Slack approvals. Every approval request is also posted as a Block Kit card (Approve / Reject) to `SLACK_APPROVAL_CHANNEL`; `POST /slack/interactions` (routed in index.ts before the OAuth provider) checks Slack's signature, the channel, that the presser is in `SLACK_APPROVER_IDS` and the ack box, then records the decision. Tool calls, run_code and gateway requests wait for the press (`APPROVAL_WAIT_SECONDS`, default 45) and carry on in the same call. Off until all four Slack settings exist. Setup: `docs/slack-approvals.md`.
 - `src/temp-token.ts` / `src/guide.ts`: agent-identity token minting; setup/usage text returned by `issue_temp_token` (full guide: `docs/agent-access.md`).
 - `src/uploads.ts`: `get_upload_url` (R2 presigned URLs; setup text lives here).
 - `src/hosts.ts`: validation and parsing of the `hosts:`, `approve:` and `allow:` comment lines.
@@ -76,6 +77,9 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token` and `set_secret` need a human: the
 first call returns `approval_required` + a link (`src/approvals.ts`); the user signs in with Google once (12 h session cookie), then each link is one click; the repeat
 call with `approval_id` runs once, only for the exact same arguments, within 15 minutes. Never bypass or weaken this.
+With Slack set up the request is also a Slack card; an approve or reject there is recorded the same way and the waiting call
+goes on (approved: it runs once, via the same `checkApproval`; rejected: an error, the record says `rejected`). `APPROVAL_WEB=off`
+makes Slack the only way to approve.
 The same policy (`src/policy.ts`) covers api_request, every run_code call and every gateway request; also AWS destructive /
 always-ask actions (`src/aws.ts`), sending a vault value to a host it was not created for, and `approve: all` (every call).
 
@@ -110,7 +114,10 @@ own secrets are not part of a deploy.
 `npx wrangler secret put <NAME>` (pipe the bare value in; no `NAME=` prefix or whitespace).
 
 ## Test
-There is no test suite. Before pushing run `npm run typecheck`. To exercise `api_request` without OAuth, call
+`npm test` runs `test/*.test.ts` with Node's test runner (bundled by esbuild, see `scripts/test.mjs`): the store's
+waitChange/swap, Slack signature checks and cards, and the Slack approval flow end to end against a fake Slack API and an
+in-memory KV. Only Node-safe modules can be tested this way (no `cloudflare:workers` imports). Before pushing run
+`npm run typecheck` and `npm test` (the deploy workflow runs both). To exercise `api_request` without OAuth, call
 `callApi` from `src/api-call.ts`, or drive the real tools with `createServer` from `src/server.ts` and an in-memory MCP
 client (`InMemoryTransport` from `@modelcontextprotocol/client`), in a throwaway script (`npx tsx x.mts`, kept under the
 git-ignored `.wrangler/`) using real Infisical credentials from the environment; check status codes and redaction only. Without Infisical credentials, monkeypatch `infisical.getSecretValue`/`findSecretPaths`

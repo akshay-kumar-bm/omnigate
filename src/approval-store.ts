@@ -13,6 +13,8 @@ export class ApprovalStore extends DurableObject {
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SWEEP_MS);
   }
   delete(key: string) { return this.core.delete(key); }
+  swap(key: string, expected: string, value: string, ttlSeconds: number) { return this.core.swap(key, expected, value, ttlSeconds); }
+  waitChange(key: string, prev: string | null, ms: number) { return this.core.waitChange(key, prev, ms); }
 
   async alarm() {
     if ((await this.core.sweep()) > 0) await this.ctx.storage.setAlarm(Date.now() + SWEEP_MS);

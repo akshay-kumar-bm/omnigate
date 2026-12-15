@@ -15,7 +15,7 @@ import { z } from "zod";
 import { apiRequestSchema } from "./api-schema";
 import { callApi, resolveSecret, withSecretCache, type ApiCallArgs, type ApiCallEnv } from "./api-call";
 import { buildAwsCall, endpointFor, parseAwsSecret, xmlToJson } from "./aws";
-import { actionLines, checkApproval, fingerprint, requestApproval, store } from "./approvals";
+import { actionLines, approvalWaitMs, awaitDecision, checkApproval, fingerprint, requestApproval, store } from "./approvals";
 import { approvalNeed, approvalSpec } from "./policy";
 import { isVaultName, vaultDelete, vaultList } from "./vault";
 import type { Env } from "./server";
@@ -195,7 +195,7 @@ export async function brokerOp(env: Env, props: RunProps, seq: number, raw: unkn
     } else {
       const spec = approvalSpec(a, need, [["Asked by", `run_code (${props.purpose})`], ["Step", `call #${seq + 1} of the program`]]);
       const r = await requestApproval(env, "run_code", approvalArgs, spec);
-      const pause = { approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes, seq, action: actionLines(spec) };
+      const pause = { approval_id: r.id, approve_url: r.url, expires_in_minutes: r.expiresInMinutes, seq, action: actionLines(spec), ...(r.slack === "sent" ? { notified: "slack" } : {}) };
       await s.put(pausedKey(props.runId), JSON.stringify(pause), JOURNAL_TTL);
       await s.put(`runpause:${r.id}`, JSON.stringify({ runId: props.runId, seq, pause }), JOURNAL_TTL);
       throw new Error(`APPROVAL_REQUIRED: ${r.url}`);
@@ -275,6 +275,25 @@ const AUTO_WALL_MS = 50_000;
 // as a fresh invocation of this Worker (the RunSegment entrypoint, ctx.exports), which gets its own per-invocation
 // limits, and resumes the same run from its journal (finished calls are replayed, not repeated). It stops at ok, an
 // approval, an error, no progress, MAX_AUTO_SEGMENTS segments or ~50 s; then the assistant resumes with resume_run_id.
+// The run_code tool: like runCode, but when a step pauses for an approval that was sent to Slack, it waits for the
+// press (APPROVAL_WAIT_SECONDS in total) and resumes the run itself, so an approved run finishes in this same call.
+// A rejected step is resumed too: the run then fails at that step with the rejection, and nothing after it runs.
+export async function runCodeWaitingForSlack(env: Env, ctx: ExecutionContext | undefined, a: RunArgs) {
+  const wait = approvalWaitMs(env);
+  // The assistant repeating a resume before the press: wait here too instead of pausing again at once.
+  if (wait && a.approval_id && (await awaitDecision(env, a.approval_id, wait)) === "pending") return runCode(env, ctx, a);
+  let r: any = await runCode(env, ctx, a);
+  const end = Date.now() + wait;
+  for (let i = 0; i < 10 && r?.approval_required && r.notified === "slack" && r.approval_id && r.run_id; i++) {
+    const left = end - Date.now();
+    if (left <= 0) break;
+    const d = await awaitDecision(env, r.approval_id, left);
+    if (d !== "approved" && d !== "rejected") break;
+    r = await runCode(env, ctx, { resume_run_id: r.run_id, approval_id: r.approval_id } as RunArgs);
+  }
+  return r;
+}
+
 export async function runCode(env: Env, ctx: ExecutionContext | undefined, a: RunArgs, opts: { quickjs?: () => Promise<QuickJSWASMModule>; segment?: boolean } = {}) {
   const seg = (ctx as any)?.exports?.RunSegment as { run(a: RunArgs): Promise<any> } | undefined; // loopback stub: each call is a new invocation
   if (opts.segment || !seg) return runOnce(env, ctx, a, opts);
@@ -413,8 +432,11 @@ async function finish(s: ReturnType<typeof store>, runId: string, out: { ok: boo
     const p = JSON.parse(paused);
     return {
       approval_required: true, run_id: runId, approval_id: p.approval_id, approve_url: p.approve_url, expires_in_minutes: p.expires_in_minutes, action: p.action,
+      ...(p.notified ? { notified: p.notified } : {}),
       logs: out.logs,
-      next_step: `Tell the user to open approve_url and press Approve. After they confirm, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input). Steps that already ran are not repeated.`,
+      next_step: p.notified === "slack"
+        ? `The user was sent an Approve / Reject card in Slack and has not answered yet. Tell them to press Approve on the card (or open approve_url). When they say they did, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input); that call also waits for the press. Steps that already ran are not repeated.`
+        : `Tell the user to open approve_url and press Approve. After they confirm, call ${resumeCall(runId, p.approval_id)} with ONLY resume_run_id and approval_id (do not resend code, purpose or input). Steps that already ran are not repeated.`,
     };
   }
   const base = { ok: out.ok, run_id: runId, ...(out.logs?.length ? { logs: out.logs } : {}) };
