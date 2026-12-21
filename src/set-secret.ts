@@ -21,7 +21,7 @@ export const setSecretInput = {
   type: z.enum(["token", "oauth2_refresh", "aws"]).optional().describe(
     "token (default): a single value (API key, bearer token, 'user:pass' for basic auth; api_request picks bearer/header/basic/query per call). " +
     "oauth2_refresh: pass oauth2 (stored as JSON; api_request then refreshes access tokens itself). aws: pass aws (stored as JSON; SigV4 signing)."),
-  value: z.string().min(1).max(20000).optional().describe("type token: the secret value, or a vault:<name> handle to store a captured value you never saw. Omit when updating only hosts/policy/note."),
+  value: z.string().min(1).max(20000).optional().describe("type token: the secret value, or a vault:<name> handle to store a captured value you never saw. Omit when updating only hosts/approval/allow/note: the stored value is then kept. Never pass a placeholder (REPLACE_ME, <token>, unchanged): it is refused."),
   oauth2: z.object({
     client_id: z.string().min(1), client_secret: z.string().optional(), refresh_token: z.string().min(1),
     token_url: z.string().url(), scope: z.string().optional(),
@@ -55,6 +55,30 @@ interface Plan {
 const policyName = (c: string) => { const p = commentPolicy(c); return p.approveAll ? "all" : p.approveWrites ? "writes" : "none"; };
 const RANK = { none: 0, writes: 1, all: 2 } as const;
 
+// Values an assistant writes when it does not have the real one ("REPLACE_ME", "<token>", "unchanged", "***").
+// Storing one silently destroys the real credential, so set_secret refuses them: to keep a value, omit it.
+const PLACEHOLDER_WORDS = new Set([
+  "replaceme", "replace", "changeme", "change", "placeholder", "todo", "tbd", "fixme", "xxx", "dummy", "fake", "test",
+  "example", "sample", "secret", "token", "value", "apikey", "yourtoken", "yourapikey", "yoursecret", "yourkey",
+  "insert", "inserttoken", "inserthere", "redacted", "hidden", "masked", "unchanged", "same", "keep", "existing",
+  "current", "old", "previous", "none", "null", "undefined", "empty", "na", "notset", "unset", "setme", "fillme",
+]);
+export function looksLikePlaceholder(v: string): boolean {
+  const t = v.trim();
+  if (t === "") return true;
+  if (/^[<\[{(].*[>\]})]$/s.test(t) && t.length <= 64) return true;  // <token>, [your key], {{TOKEN}}, (secret)
+  if (/^([*.x•#-])\1{2,}$/i.test(t)) return true;                     // ***, ..., xxxx, ----
+  const w = t.toLowerCase().replace(/[^a-z]/g, "");
+  if (t.length <= 40 && PLACEHOLDER_WORDS.has(w)) return true;
+  if (t.length <= 40 && /^(your|my|insert|enter|put|paste|add|new|real)(_|-|\s)?\w*(token|key|secret|value|here|password)s?$/i.test(t.replace(/[\s-]/g, "_"))) return true;
+  if (/replace[_\s-]?(me|this|with)|change[_\s-]?me|placeholder/i.test(t) && t.length <= 80) return true;
+  return false;
+}
+const PLACEHOLDER_ERR = (what: string) =>
+  `${what} looks like a placeholder, not a real credential. Storing it would overwrite the real value. ` +
+  "To change only hosts, approval, allow or note, omit value (and oauth2 / aws): the stored value is kept. " +
+  "If the real value is missing, ask the user to add it in the Infisical dashboard.";
+
 export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
   const environment = a.environment ?? env.DEFAULT_ENVIRONMENT;
   const base = { projectId: env.INFISICAL_PROJECT_ID, environment };
@@ -69,30 +93,54 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
   const scope = { ...base, secretPath };
   const existing = await infisical.getSecretComment(env, a.name, scope);
 
+  // Not in this folder but somewhere else: say so, instead of inviting a new (duplicate) secret here.
+  if (existing === null && a.path !== undefined) {
+    const elsewhere = (await infisical.findSecretPaths(env, a.name, base)).filter((x) => x !== secretPath);
+    if (elsewhere.length && a.value === undefined && !a.oauth2 && !a.aws) {
+      throw new Error(`Secret ${a.name} is not in ${secretPath} but exists in ${elsewhere.join(", ")}; pass that path (or omit path) to update it. Its value is kept when you omit value.`);
+    }
+  }
+
   // The value, by type. Only one form may be given.
-  const type = a.type ?? (a.oauth2 ? "oauth2_refresh" : a.aws ? "aws" : "token");
   const given = [a.value !== undefined, !!a.oauth2, !!a.aws].filter(Boolean).length;
   if (given > 1) throw new Error("Pass only one of value, oauth2 or aws");
+  // Config-only update (hosts / approval / allow / note): no value form given for an existing secret. Whatever the
+  // type says, the stored value is left exactly as it is (PATCH without secretValue), for token, oauth2 and aws alike.
+  const configOnly = existing !== null && given === 0;
+  const type = a.type ?? (a.oauth2 ? "oauth2_refresh" : a.aws ? "aws" : "token");
   let value: string | undefined;
   let fromVault: string | undefined;
   const typeRows: ApprovalSpec["rows"] = [];
-  if (type === "token") {
+  if (configOnly) {
+    // nothing to build: value stays undefined
+  } else if (type === "token") {
     if (a.oauth2 || a.aws) throw new Error(`type token takes value, not ${a.oauth2 ? "oauth2" : "aws"}`);
     if (a.value !== undefined) {
       if (isVaultName(a.value)) {
         const rec = await vaultGet(env, a.value.slice(6));
         if (!rec) throw new Error(`${a.value} does not exist or has expired`);
         value = rec.value; fromVault = a.value;
-      } else value = a.value;
+      } else {
+        if (looksLikePlaceholder(a.value)) throw new Error(PLACEHOLDER_ERR("value"));
+        value = a.value;
+      }
     }
   } else if (type === "oauth2_refresh") {
-    if (!a.oauth2) throw new Error("type oauth2_refresh needs oauth2: {client_id, client_secret?, refresh_token, token_url, scope?}");
+    if (!a.oauth2) throw new Error("type oauth2_refresh needs oauth2: {client_id, client_secret?, refresh_token, token_url, scope?} (to change only its hosts, approval, allow or note, omit oauth2 and the value is kept)");
+    for (const k of ["client_id", "client_secret", "refresh_token"] as const) {
+      const v = a.oauth2[k];
+      if (v !== undefined && looksLikePlaceholder(v)) throw new Error(PLACEHOLDER_ERR(`oauth2.${k}`));
+    }
     const u = new URL(a.oauth2.token_url);
     if (u.protocol !== "https:") throw new Error("oauth2.token_url must be https");
     value = JSON.stringify(Object.fromEntries(Object.entries(a.oauth2).filter(([, v]) => v !== undefined)));
     typeRows.push(["Token URL", a.oauth2.token_url], ["Client id", a.oauth2.client_id], ...(a.oauth2.scope ? [["Scope", a.oauth2.scope] as [string, string]] : []));
   } else {
-    if (!a.aws) throw new Error("type aws needs aws: {access_key_id, secret_access_key, region?, role_arn?, ...}");
+    if (!a.aws) throw new Error("type aws needs aws: {access_key_id, secret_access_key, region?, role_arn?, ...} (to change only its hosts, approval, allow or note, omit aws and the value is kept)");
+    for (const k of ["access_key_id", "secret_access_key", "session_token"] as const) {
+      const v = a.aws[k];
+      if (v !== undefined && looksLikePlaceholder(v)) throw new Error(PLACEHOLDER_ERR(`aws.${k}`));
+    }
     value = JSON.stringify(Object.fromEntries(Object.entries(a.aws).filter(([, v]) => v !== undefined)));
     typeRows.push(["Access key", `...${a.aws.access_key_id.slice(-4)}`], ...(a.aws.region ? [["Region", a.aws.region] as [string, string]] : []), ...(a.aws.role_arn ? [["Role", a.aws.role_arn] as [string, string]] : []));
   }
@@ -133,7 +181,9 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
     ["Action", existing === null ? "Create a new secret" : "Update an existing secret"],
     ["Name", a.name], ["Folder", secretPath], ["Environment", environment],
     ["Type", type === "token" ? "token (single value)" : type],
-    ["Value", value === undefined ? "unchanged" : `${existing === null ? "" : "REPLACED: "}${fromVault ? `from ${fromVault} (never seen by the assistant), ` : ""}${value.length} characters (not shown)`, ...(existing !== null && value !== undefined ? ["warn" as const] : [])] as ApprovalSpec["rows"][number],
+    ["Value", value === undefined
+      ? "kept as it is (only the settings below change)"
+      : `${existing === null ? "" : "REPLACED, the stored value is overwritten: "}${fromVault ? `from ${fromVault} (never seen by the assistant), ` : ""}${value.length} characters (not shown)`, ...(existing !== null && value !== undefined ? ["warn" as const] : [])] as ApprovalSpec["rows"][number],
     ...typeRows,
     existing !== null && added.length
       ? ["Hosts", `${hosts.join(", ")}\nNEW: ${added.join(", ")} (was: ${oldHosts.join(", ") || "none"})`, "warn"]
@@ -171,7 +221,7 @@ export async function applySetSecret(env: Env, a: SetSecretArgs, p: Plan) {
   } catch (e) { throw hide(e); }
   return {
     ok: true, action: p.existing === null ? "created" : "updated", name: a.name, path: p.scope.secretPath, environment: p.scope.environment,
-    value_changed: p.value !== undefined, hosts: p.hosts, approval: p.approval, ...(p.allow.length ? { allow: p.allow } : {}),
+    value_changed: p.value !== undefined, ...(p.existing !== null && p.value === undefined ? { value_kept: true } : {}), hosts: p.hosts, approval: p.approval, ...(p.allow.length ? { allow: p.allow } : {}),
     ...(p.warnings.length ? { warnings: p.warnings } : {}),
   };
 }

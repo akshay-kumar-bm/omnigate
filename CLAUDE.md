@@ -70,6 +70,9 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   `approval` none/writes/all, `allow` lines, `note`; omitted fields keep the current ones. ALWAYS needs approval with a must-tick box
   (changing `hosts:` decides where a token may go); the page flags new hosts, a replaced value and loosened approval, never shows the
   value, and the approval record holds only the argument hash. Never returns the value. The Infisical identity needs create/edit rights.
+  A settings-only update (no value / oauth2 / aws given) never sends a value to Infisical, for every type, so the stored credential is kept.
+  Placeholder values (`REPLACE_ME`, `<token>`, `unchanged`, `***`, ...; `looksLikePlaceholder`) are refused, so a model without the real
+  value can't overwrite it. A name that lives in another folder is pointed to, not re-created. Tests: `test/set-secret.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
   metadata, to save tokens. That is the whole tool list (7 tools), kept short for small models. There are deliberately NO tools to
   delete secrets, list folders/environments or show guides. Do not add them without being asked. All tool results are compact JSON (no indentation).

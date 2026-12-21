@@ -95,7 +95,7 @@ Once connected, Claude sees seven tools. You don't call them yourself; just ask 
 | **`open_gateway`** | For agents with a shell (Claude Code, cloud sessions): use `curl`, SDKs and the real `aws` CLI through the server, with no real credential in the sandbox. | **Always**, with a must-tick box |
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
-| `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
+| `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value: changing only hosts, approval, allow or note keeps the stored token, and placeholder values like `REPLACE_ME` are refused. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
 | `issue_temp_token` | Last resort for interactive CLIs: a short-lived (1 hour max) Infisical token from a separate limited identity. | **Always**, with a must-tick box |
 
 ### Auth types for `api_request`
