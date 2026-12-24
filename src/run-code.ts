@@ -204,7 +204,7 @@ export async function brokerOp(env: Env, props: RunProps, seq: number, raw: unkn
   if (state) state.liveLeft--;
   let result: any;
   try {
-    result = limitResult(await callApi(env, { ...a, _vault_ok: vaultOk, _full_body: true }), a.url, t.protocol, t.limits, state);
+    result = limitResult(await callApi(env, { ...a, _vault_ok: vaultOk }), a.url, t.protocol, t.limits, state);
   } catch (e) {
     const m = String((e as Error)?.message ?? e);
     if (state && LIMIT_ERROR.test(m)) { state.checkpoint = "Cloudflare's per-request limit on outbound requests was reached"; throw new Error(`${CHECKPOINT}: ${state.checkpoint}`); }

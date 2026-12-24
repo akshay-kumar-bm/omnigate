@@ -35,7 +35,6 @@ export interface ApiCallArgs {
   header_prefix?: string;
   query_param?: string;
   username?: string;
-  max_chars?: number; // most characters of the body to return (default MAX_BODY, at most MAX_CHARS)
   save_response?: boolean; // store a 2xx response body in R2 and return a download URL instead of the body (e.g. generated audio)
   aws_service?: string; // signing name, e.g. s3, dynamodb, ssm; guessed from the host when left out
   aws_region?: string;  // guessed from the host, then the secret's region, then us-east-1
@@ -49,11 +48,9 @@ export interface ApiCallArgs {
 export interface Internal {
   _raw_body?: Uint8Array;  // gateway: forward these bytes as the body
   _vault_ok?: boolean;     // a human approved sending the referenced vault values to this host
-  _full_body?: boolean;    // run_code: return the whole (redacted) body, up to 5 MB; run-code.ts applies its own limits
 }
 
-const MAX_BODY = 60_000;            // characters of a response body returned by default, to keep chats small
-export const MAX_CHARS = 5_000_000; // the most a caller can ask for with max_chars (the body is held in memory)
+const MAX_BODY = 5_000_000; // characters of a response body returned; the whole body is held in memory
 const MAX_UPLOAD = 5 * 1024 * 1024; // decoded bytes, per request
 const TIMEOUT_MS = 180_000; // slow APIs (e.g. high-quality image generation) take minutes to respond
 const KEEP_HEADERS = ["content-type", "link", "location", "retry-after", "etag", "x-request-id", "x-amzn-requestid", "x-ratelimit-remaining", "x-ratelimit-reset"];
@@ -485,13 +482,12 @@ export async function callApi(env: ApiCallEnv, a: ApiCallArgs & Internal): Promi
   // Captured values are replaced by their vault handles before anything else sees the text.
   const cap = res.ok ? await captureValues(env, a, p, raw, res.headers.get("content-type") ?? "") : { text: raw, vault: {} };
   const text = redact(cap.text); // before cutting: a credential across the cut would otherwise leave a readable piece
-  const bodyCap = a._full_body ? MAX_CHARS : Math.min(a.max_chars ?? MAX_BODY, MAX_CHARS);
   return {
     status: res.status,
     ok: res.ok,
     headers: out,
-    body: text.length > bodyCap ? text.slice(0, bodyCap) : text,
-    truncated: text.length > bodyCap,
+    body: text.length > MAX_BODY ? text.slice(0, MAX_BODY) : text,
+    truncated: text.length > MAX_BODY,
     ...(Object.keys(cap.vault).length ? { vault: cap.vault, vault_note: "These values were kept server-side; use the handles as secret or {{vault:name}} in later calls." } : {}),
     ...(res.status >= 300 && res.status < 400 ? { note: "Redirects are not followed; call the Location URL explicitly if its host is allowed." } : {}),
     ...(a.save_response && !res.ok ? { not_saved: "The API did not return a success status, so its body is shown instead of being saved." } : {}),

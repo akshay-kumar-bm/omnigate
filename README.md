@@ -512,7 +512,7 @@ Set `AGENT_PROJECT_ID` to a separate small project so temp tokens can't reach yo
 
 - HTTPS only, default port only
 - 3-minute timeout per request
-- Responses capped at 60 KB; `api_request` returns more with `max_chars` (up to 5,000,000 characters) (`run_code` adds samples and `pick` for bigger ones)
+- `api_request` responses capped at 5,000,000 characters; `run_code` responses at 60 KB by default, with samples and `pick` for bigger ones
 - Uploads through `api_request` capped at 5 MB (40 MB via `get_upload_url`)
 - Detecting non-`DELETE` destructive calls is best effort (`src/destructive.ts`); use `approve: writes` for tokens where that matters.
 - Not covered: an agent that reads your data and leaks it through its own shell. Run sensitive automations without a shell or with network access restricted.
