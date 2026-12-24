@@ -1,11 +1,11 @@
-// set_secret: store or update a credential in Infisical, with its policy lines (hosts:, approve:, allow:) and a note.
+// set_secret: store or update a credential in Infisical, with its policy lines (hosts:, approve:, allow:, ask:) and a note.
 // The owner asked for this tool; it is the only write path to Infisical. EVERY call needs a human approval with a
 // must-tick box, because changing a secret's hosts line decides where its token may be sent: without the approval
 // a prompt-injected model could point an existing token at its own server. The value is never shown on the approval
 // page, never stored in the approval record (only a hash of the arguments) and never returned.
 import { z } from "zod";
 import { infisical } from "./infisical";
-import { commentHosts, commentPolicy, parseAllow, stripHostsLines, validateHostPattern } from "./hosts";
+import { commentHosts, commentPolicy, parseAllow, parseAsk, stripHostsLines, validateHostPattern } from "./hosts";
 import { hostAllowed } from "./api-call";
 import { isVaultName, vaultGet } from "./vault";
 import type { ApprovalSpec } from "./approvals";
@@ -21,7 +21,7 @@ export const setSecretInput = {
   type: z.enum(["token", "oauth2_refresh", "aws"]).optional().describe(
     "token (default): a single value (API key, bearer token, 'user:pass' for basic auth; api_request picks bearer/header/basic/query per call). " +
     "oauth2_refresh: pass oauth2 (stored as JSON; api_request then refreshes access tokens itself). aws: pass aws (stored as JSON; SigV4 signing)."),
-  value: z.string().min(1).max(20000).optional().describe("type token: the secret value, or a vault:<name> handle to store a captured value you never saw. Omit when updating only hosts/approval/allow/note: the stored value is then kept. Never pass a placeholder (REPLACE_ME, <token>, unchanged): it is refused."),
+  value: z.string().min(1).max(20000).optional().describe("type token: the secret value, or a vault:<name> handle to store a captured value you never saw. Omit when updating only hosts/approval/allow/ask/note: the stored value is then kept. Never pass a placeholder (REPLACE_ME, <token>, unchanged): it is refused."),
   oauth2: z.object({
     client_id: z.string().min(1), client_secret: z.string().optional(), refresh_token: z.string().min(1),
     token_url: z.string().url(), scope: z.string().optional(),
@@ -34,6 +34,7 @@ export const setSecretInput = {
   hosts: z.array(z.string()).max(30).optional().describe("Hosts the secret may be sent to, e.g. [\"api.github.com\"] or [\"*.example.com\"]. Required when creating; omit to keep the current list"),
   approval: z.enum(["none", "writes", "all"]).optional().describe("none: only destructive calls need approval; writes: every POST/PUT/PATCH/DELETE does (except allow); all: every call. Omit to keep the current setting"),
   allow: z.array(z.string()).max(30).optional().describe("With approval writes: writes that need no approval, e.g. \"POST api.github.com/repos/*/*/issues\" or \"aws dynamodb:PutItem\". Omit to keep, [] to clear"),
+  ask: z.array(z.string()).max(30).optional().describe("Calls with this secret that ALWAYS need the user's approval, whatever approval and allow say, e.g. \"POST api.github.com/user/repos\" (create a repo) or \"aws ec2:RunInstances\". GET/POST/PUT/PATCH/DELETE, * within one path segment. Replaces the whole list: include the current rules (list_secrets shows them). Omit to keep, [] to clear"),
   note: z.string().max(500).optional().describe("Free-text note shown in list_secrets. Omit to keep, \"\" to clear"),
   approval_id: z.string().optional().describe("From an earlier approval_required response, after the user approved it"),
 };
@@ -48,6 +49,7 @@ interface Plan {
   hosts: string[];
   approval: "none" | "writes" | "all";
   allow: string[];
+  ask: string[];
   warnings: string[];
   spec: ApprovalSpec;
 }
@@ -155,12 +157,17 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
   const allow = a.allow !== undefined
     ? a.allow.map((x) => { const r = parseAllow(x); if (!r) throw new Error(`Invalid allow rule "${x}": use "POST host/path" (POST/PUT/PATCH, * within one segment) or "aws service:Action"`); return r.text; })
     : commentPolicy(old).allow.map((r) => r.text);
+  const oldAsk = commentPolicy(old).ask.map((r) => r.text);
+  const ask = a.ask !== undefined
+    ? [...new Set(a.ask.map((x) => { const r = parseAsk(x); if (!r) throw new Error(`Invalid ask rule "${x}": use "POST host/path" (GET/POST/PUT/PATCH/DELETE, * within one segment) or "aws service:Action"`); return r.text; }))]
+    : oldAsk;
   const note = a.note !== undefined ? a.note.trim() : stripHostsLines(old);
-  if (/^[ \t]*(hosts|approve|allow)[ \t]*:/im.test(note)) throw new Error("note must not contain hosts:, approve: or allow: lines; use the hosts, approval and allow fields");
+  if (/^[ \t]*(hosts|approve|allow|ask)[ \t]*:/im.test(note)) throw new Error("note must not contain hosts:, approve:, allow: or ask: lines; use the hosts, approval, allow and ask fields");
   const comment = [
     ...(hosts.length ? [`hosts: ${hosts.join(", ")}`] : []),
     ...(approval !== "none" ? [`approve: ${approval}`] : []),
     ...allow.map((x) => `allow: ${x}`),
+    ...ask.map((x) => `ask: ${x}`),
     ...(note ? [note] : []),
   ].join("\n");
 
@@ -176,6 +183,9 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
   // What the human sees. Changes that widen where the token can go, or loosen approvals, are flagged.
   const oldHosts = commentHosts(old);
   const added = hosts.filter((h) => !oldHosts.includes(h));
+  const askRemoved = oldAsk.filter((x) => !ask.includes(x));
+  const strayAsk = ask.filter((x) => !x.startsWith("aws ") && !hostAllowed(x.split(" ")[1].split("/")[0], hosts));
+  if (strayAsk.length) warnings.push(`ask rules for hosts this secret is never sent to have no effect: ${strayAsk.join(", ")}`);
   const loosened = existing !== null && RANK[approval] < RANK[policyName(old) as keyof typeof RANK];
   const rows: ApprovalSpec["rows"] = [
     ["Action", existing === null ? "Create a new secret" : "Update an existing secret"],
@@ -190,10 +200,12 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
       : ["Hosts", hosts.join(", ") || "none (never sent)"],
     loosened ? ["Approval", `${approval} (was ${policyName(old)})`, "warn"] : ["Approval", approval],
     ...(allow.length ? [["Allow", allow.join("\n")] as [string, string]] : []),
+    ...(ask.length ? [["Always ask", ask.join("\n")] as [string, string]] : []),
+    ...(askRemoved.length ? [["No longer asks", askRemoved.join("\n"), "warn"] as [string, string, "warn"]] : []),
     ...(note ? [["Note", note] as [string, string]] : []),
     ...warnings.map((w) => ["Warning", w, "warn"] as [string, string, "warn"]),
   ];
-  const risky = existing !== null && (value !== undefined || added.length > 0 || loosened);
+  const risky = existing !== null && (value !== undefined || added.length > 0 || loosened || askRemoved.length > 0);
   const spec: ApprovalSpec = {
     title: existing === null ? `Store a new credential: ${a.name}` : `Change the credential ${a.name}`,
     headline: `${existing === null ? "Create" : "Update"} ${secretPath === "/" ? "" : secretPath + "/"}${a.name} in ${environment}; it may be sent to ${hosts.join(", ") || "no host"}`,
@@ -202,7 +214,7 @@ export async function planSetSecret(env: Env, a: SetSecretArgs): Promise<Plan> {
     button: "Save secret",
     ack: `Yes, ${existing === null ? "store" : "change"} this credential. I understand the assistant can then use it with the hosts listed.`,
   };
-  return { scope, existing, value, comment, hosts, approval, allow, warnings, spec };
+  return { scope, existing, value, comment, hosts, approval, allow, ask, warnings, spec };
 }
 
 export async function applySetSecret(env: Env, a: SetSecretArgs, p: Plan) {
@@ -221,7 +233,7 @@ export async function applySetSecret(env: Env, a: SetSecretArgs, p: Plan) {
   } catch (e) { throw hide(e); }
   return {
     ok: true, action: p.existing === null ? "created" : "updated", name: a.name, path: p.scope.secretPath, environment: p.scope.environment,
-    value_changed: p.value !== undefined, ...(p.existing !== null && p.value === undefined ? { value_kept: true } : {}), hosts: p.hosts, approval: p.approval, ...(p.allow.length ? { allow: p.allow } : {}),
+    value_changed: p.value !== undefined, ...(p.existing !== null && p.value === undefined ? { value_kept: true } : {}), hosts: p.hosts, approval: p.approval, ...(p.allow.length ? { allow: p.allow } : {}), ...(p.ask.length ? { ask: p.ask } : {}),
     ...(p.warnings.length ? { warnings: p.warnings } : {}),
   };
 }

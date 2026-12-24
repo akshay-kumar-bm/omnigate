@@ -2,12 +2,13 @@
 // the gateway), so the rules cannot drift apart:
 //  - destructive patterns (destructive.ts) and, for AWS, destructive or always-ask actions (aws.ts);
 //  - vault values sent to a host they are not bound to;
-//  - `approve: all` on the secret (every call), or `approve: writes` (every write no `allow:` line covers).
+//  - `approve: all` on the secret (every call), or `approve: writes` (every write no `allow:` line covers);
+//  - an `ask:` line on the secret that names the call (wins over `allow:`).
 // For AWS, "write" is decided by the action (most AWS reads are POSTs), not by the HTTP method.
 import { classifyAws, isAwsHost, type AwsInfo } from "./aws";
 import { resolveSecret, vaultHostProblems, type ApiCallArgs, type ApiCallEnv } from "./api-call";
 import { destructiveReason } from "./destructive";
-import { awsActionAllowed, commentPolicy, writeAllowed } from "./hosts";
+import { askRule, awsActionAllowed, awsAskRule, commentPolicy, writeAllowed } from "./hosts";
 import { describeRequest, summarizeRequest, type Row } from "./preview";
 import type { ApprovalSpec } from "./approvals";
 
@@ -37,6 +38,8 @@ export async function approvalNeed(env: ApiCallEnv, a: ApiCallArgs, headers?: He
   if (!a.secret) return null;
   const policy = commentPolicy((await resolveSecret(env, a.secret, a)).comment);
   if (policy.approveAll) return { why: `every call with ${a.secret} needs approval (approve: all)`, destructive: false, aws };
+  const asked = aws ? awsAskRule(policy, aws.service, aws.action) : askRule(policy, method, new URL(a.url));
+  if (asked) return { why: `${a.secret} always asks before ${asked.text}`, destructive: false, aws };
   const isWrite = aws ? aws.kind === "write" : method !== "GET" && method !== "HEAD";
   if (!isWrite || !policy.approveWrites) return null;
   if (aws ? awsActionAllowed(policy, aws.service, aws.action) : writeAllowed(policy, method, new URL(a.url))) return null;

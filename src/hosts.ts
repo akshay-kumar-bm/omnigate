@@ -47,31 +47,39 @@ export function commentHosts(comment: string | undefined | null): string[] {
 //   approve: all                                     every call with this secret, reads included, needs approval (prod)
 //   allow: aws dynamodb:PutItem                      AWS: an action (service:Action, `*` allowed in the action) needs no
 //                                                    write approval; never waives the always-ask AWS actions
+//   ask: POST api.github.com/user/repos              this call always needs approval, with or without an approve: line, and
+//                                                    whatever an allow: line says. Any method, GET included; aws works too.
+//                                                    An ask: line that cannot be read turns on approve: writes (fail closed).
 export interface AllowRule { method: string; host: string; path: RegExp; text: string; aws?: RegExp }
-export interface WritePolicy { approveWrites: boolean; approveAll: boolean; allow: AllowRule[] }
+export interface WritePolicy { approveWrites: boolean; approveAll: boolean; allow: AllowRule[]; ask: AllowRule[] }
 
 const APPROVE_LINE = /^[ \t]*approve[ \t]*:/im;
 const APPROVE_ALL = /^[ \t]*approve[ \t]*:[ \t]*all\b/im;
 const ALLOW_LINES = /^[ \t]*allow[ \t]*:[ \t]*(.*)$/gim;
-const POLICY_LINES = /^[ \t]*(hosts|approve|allow)[ \t]*:.*$/gim;
+const ASK_LINES = /^[ \t]*ask[ \t]*:[ \t]*(.*)$/gim;
+const POLICY_LINES = /^[ \t]*(hosts|approve|allow|ask)[ \t]*:.*$/gim;
 
-export function parseAllow(raw: string): AllowRule | null {
+function parseRule(raw: string, methods: string, flags = ""): AllowRule | null {
   const aws = raw.trim().match(/^aws[ \t]+([a-z0-9-]+):([A-Za-z0-9*]+)$/);
   if (aws) {
     const re = new RegExp(`^${aws[1]}:${aws[2].replace(/\*/g, "[A-Za-z0-9]*")}$`);
     return { method: "", host: "", path: /^$/, text: `aws ${aws[1]}:${aws[2]}`, aws: re };
   }
-  const m = raw.trim().match(/^(POST|PUT|PATCH)[ \t]+([^/\s]+)(\/\S*)$/i);
+  const m = raw.trim().match(new RegExp(`^(${methods})[ \\t]+([^/\\s]+)(/\\S*)$`, "i"));
   if (!m) return null;
   const host = m[2].toLowerCase();
   if (host.startsWith("*.") || !HOST_RE.test(host)) return null;
-  const path = new RegExp(`^${m[3].split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`);
+  const path = new RegExp(`^${m[3].split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`, flags);
   return { method: m[1].toUpperCase(), host, path, text: `${m[1].toUpperCase()} ${host}${m[3]}` };
 }
 
+export const parseAllow = (raw: string) => parseRule(raw, "POST|PUT|PATCH");
+export const parseAsk = (raw: string) => parseRule(raw, "GET|POST|PUT|PATCH|DELETE", "i");
+
 export function commentPolicy(comment: string | undefined | null): WritePolicy {
   const c = comment ?? "";
-  return { approveWrites: APPROVE_LINE.test(c), approveAll: APPROVE_ALL.test(c), allow: [...c.matchAll(ALLOW_LINES)].flatMap((m) => parseAllow(m[1]) ?? []) };
+  const ask = [...c.matchAll(ASK_LINES)].map((m) => parseAsk(m[1]));
+  return { approveWrites: APPROVE_LINE.test(c) || ask.includes(null), approveAll: APPROVE_ALL.test(c), ask: ask.filter((r) => r !== null), allow: [...c.matchAll(ALLOW_LINES)].flatMap((m) => parseAllow(m[1]) ?? []) };
 }
 
 // Is this write exempted by an allow line? Matched on the URL's path as sent (percent-encoded); a path with an encoded
@@ -84,6 +92,21 @@ export function writeAllowed(policy: WritePolicy, method: string, url: URL): boo
 
 export function awsActionAllowed(policy: WritePolicy, service: string, action: string): boolean {
   return policy.allow.some((r) => r.aws?.test(`${service}:${action}`));
+}
+
+// Does an ask line name this call? Generous on purpose, unlike allow: encoded characters, doubled or trailing slashes and
+// letter case do not get around it.
+export function askRule(policy: WritePolicy, method: string, url: URL): AllowRule | undefined {
+  const host = url.hostname.toLowerCase(), verb = method === "HEAD" ? "GET" : method;
+  let decoded = url.pathname;
+  try { decoded = decodeURIComponent(decoded); } catch { /* the raw path is still checked */ }
+  const tidy = (p: string) => p.replace(/\/{2,}/g, "/").replace(/(.)\/+$/, "$1");
+  const paths = [url.pathname, tidy(url.pathname), decoded, tidy(decoded)];
+  return policy.ask.find((r) => !r.aws && r.method === verb && r.host === host && paths.some((p) => r.path.test(p)));
+}
+
+export function awsAskRule(policy: WritePolicy, service: string, action: string): AllowRule | undefined {
+  return policy.ask.find((r) => r.aws?.test(`${service}:${action}`));
 }
 
 export function stripHostsLines(comment: string): string {

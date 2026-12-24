@@ -421,7 +421,7 @@ Some actions need a human, and the **server** enforces it, not the model.
   - destructive AWS actions (see [AWS](#aws))
 - `open_gateway` and `issue_temp_token`, every time
 
-Everything else (reads, creates, ordinary updates) runs right away, unless you turn on strict mode.
+Everything else (reads, creates, ordinary updates) runs right away, unless you turn on strict mode or name the call in an `ask:` line.
 
 **Strict mode for powerful credentials.** Pattern detection can't know every way an API can lose data (a Docs `batchUpdate` delete, a Gmail label, sharing a Drive file). So for a powerful token, flip the rule in the secret's comment:
 
@@ -435,6 +435,7 @@ allow: POST sheets.googleapis.com/v4/spreadsheets/<sheet id>/values/*:append
 - `approve: writes`: every `POST`/`PUT`/`PATCH`/`DELETE` with this secret needs approval. Reads don't.
 - `approve: all`: every call, reads included (for production secrets).
 - `allow: METHOD host/path`: the only writes that skip approval. Exact host, whole path, `*` matches within one path segment. An allow line never waives approval for `DELETE` or the destructive patterns above.
+- `ask: METHOD host/path`: this call always needs approval, even without `approve:` and even if an `allow:` line covers it, e.g. `ask: POST api.github.com/user/repos`. Any method, or `aws service:Action`. Set it with `set_secret` (`ask`).
 - `list_secrets` shows these rules, so Claude can prefer an allowed action (a draft instead of a send).
 
 **What you see:**
