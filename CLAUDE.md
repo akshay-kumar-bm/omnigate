@@ -83,6 +83,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   cloudflare). Never returns values. The Infisical identity needs Secret Syncs and App Connections rights (`SYNC_PERMISSION_HELP`). At most 20 secrets
   per call (free plan: 50 outbound requests). Tests: `test/sync-secrets.test.ts`.
 - `memory` (added at the owner's request): one tool, `action` list/get/create/update, for notes kept between conversations. No approval; create never overwrites,
+  each memory is in a `project` (default `general`; names are unique per project) and list returns a text tree (`memoryTree`),
   update never creates. Notes go back to the model as plain text and are shared by all `ALLOWED_EMAILS`, so known token formats are refused (`looksLikeCredential`).
   Tests: `test/memory.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
