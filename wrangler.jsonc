@@ -5,8 +5,14 @@
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
   // Approvals, sign-in sessions and nonces: strongly consistent storage (KV is eventually consistent).
-  "durable_objects": { "bindings": [{ "name": "APPROVAL_STORE", "class_name": "ApprovalStore" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalStore"] }],
+  "durable_objects": { "bindings": [
+    { "name": "APPROVAL_STORE", "class_name": "ApprovalStore" },
+    { "name": "MEMORY_STORE", "class_name": "MemoryStore" } // the memory tool's notes; they never expire
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ApprovalStore"] },
+    { "tag": "v2", "new_sqlite_classes": ["MemoryStore"] }
+  ],
   // run_code: each run is a fresh Dynamic Worker with no network; it can only call back through the Broker entrypoint.
   // Dynamic Workers need the Workers Paid plan. On the free plan this binding stays off and run_code says it is not set up;
   // after upgrading, uncomment the next line and deploy.

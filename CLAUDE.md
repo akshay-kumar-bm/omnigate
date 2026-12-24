@@ -20,6 +20,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 - `src/run-code.ts` / `src/broker-rpc.ts`: run_code (journal + pause/replay for approvals; `brokerOp` runs every call; `RunSegment` runs one segment per invocation). Engine: Dynamic Worker via the `LOADER` binding + `Broker` RPC entrypoint (paid plan; binding commented out in wrangler.jsonc) or, without it, QuickJS (`src/quick-run.ts`, free plan; `src/quickjs-wasm.ts` imports the .wasm by file path so wrangler bundles it). broker-rpc.ts is the only file importing cloudflare:workers for this.
 - `src/gateway.ts`: open_gateway sessions and the `/gw/...` + AWS-CLI gateway (routed in index.ts before the OAuth provider).
 - `src/approval-store.ts` / `src/store-core.ts`: the Durable Object and its Node-testable logic (expiry, sweep).
+- `src/memory.ts` / `src/memory-core.ts` / `src/memory-store.ts`: the `memory` tool (input, credential check), its Node-testable logic, and its Durable Object `MemoryStore` (binding `MEMORY_STORE`, no expiry).
 - `src/destructive.ts`: best-effort detection of destructive api_request calls beyond HTTP DELETE.
 - `src/preview.ts`: what the approval page shows for an api_request (pure; decodes Gmail RFC 822 messages; `summarizeRequest`: the summary line, preview table and full body).
 - `src/shape.ts`: `sampleOf` (shape of a big value) and `pick` (JSONPath subset) for run_code responses.
@@ -44,7 +45,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   token per isolate until a minute before expiry, sends it as Bearer and redacts all three values. A secret whose value is
   such JSON is never sent as is: with auth_type left out (or bearer) it uses oauth2_refresh automatically, and any other
   auth_type is refused (`isOAuthSecret`). `auth_type` has no schema default, so "left out" stays visible to the server. Providers that invalidate
-  the old refresh token on each refresh are not supported (the server cannot write secrets). Uploads: `multipart` or `body_base64` (5 MB cap), or `body_source` / a multipart file's `source` = the download URL (or key) from `get_upload_url`: the Worker reads the stored file from R2 itself and forwards it (40 MB cap, held in memory); only keys under `tmp/<uuid>/` in our bucket are readable, never other URLs (`fetchStored` in `src/uploads.ts`). Redirects are not followed. Upstream timeout is 3 minutes (`TIMEOUT_MS` in `src/api-call.ts`; high-quality image generation needs it).
+  the old refresh token on each refresh are not supported (the server cannot write secrets). Uploads: `multipart` or `body_base64` (5 MB cap), or `body_source` / a multipart file's `source` = the download URL (or key) from `get_upload_url`: the Worker reads the stored file from R2 itself and forwards it (40 MB cap, held in memory); only keys under `tmp/<uuid>/` in our bucket are readable, never other URLs (`fetchStored` in `src/uploads.ts`). Redirects are not followed. A `User-Agent: omnigate` is added when the caller sends none (GitHub answers 403 without one). Upstream timeout is 3 minutes (`TIMEOUT_MS` in `src/api-call.ts`; high-quality image generation needs it).
   Downloads: `save_response: true` stores a 2xx body in R2 (`saveStored`, same `tmp/<uuid>/` keys) and returns a presigned
   download URL instead of the body (40 MB cap; refused if the bytes contain the secret; storage checked before the call).
 - `issue_temp_token`: short-lived Infisical token (limited agent identity) for CLIs like aws; ALWAYS needs approval with a
@@ -85,9 +86,12 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   with a must-tick box; plan (read-only) before the gate, re-plan after. A failure before the PR deletes an identity it just created.
   Omnigate's own identity needs org rights to manage machine identities and project Admin (`PERMISSION_HELP`). The `deps` (gh, inf)
   are injected so `src/connect-repo.ts` has no runtime imports. Tests: `test/connect-repo.test.ts`.
+- `memory` (added at the owner's request): one tool, `action` list/get/create/update, for notes kept between conversations. No approval; create never overwrites,
+  update never creates. Notes go back to the model as plain text and are shared by all `ALLOWED_EMAILS`, so known token formats are refused (`looksLikeCredential`).
+  Tests: `test/memory.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
-  metadata, to save tokens. That is the whole tool list (8 tools), kept short for small models. There are deliberately NO tools to
-  delete secrets, list folders/environments or show guides. Do not add them without being asked. All tool results are compact JSON (no indentation).
+  metadata, to save tokens. That is the whole tool list (9 tools), kept short for small models. There are deliberately NO tools to
+  delete secrets or memories, list folders/environments or show guides. Do not add them without being asked. All tool results are compact JSON (no indentation).
 
 **Approvals:** destructive `api_request` calls (DELETE, GraphQL delete/archive-style mutations, bodies setting
 archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token`, `set_secret` and `connect_repo` need a human: the

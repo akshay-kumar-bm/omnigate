@@ -291,6 +291,8 @@ export async function prepareRequest(env: ApiCallEnv, a: ApiCallArgs & Internal)
 
   const headers = new Headers(a.headers ?? {});
   for (const h of ["host", "content-length", "connection", "proxy-authorization", "cookie"]) headers.delete(h);
+  // Workers' fetch sends no User-Agent, and some APIs (GitHub) answer 403 without one.
+  if (!headers.has("user-agent")) headers.set("user-agent", "omnigate");
   // A POST that an API treats as DELETE would dodge the approval required for DELETE.
   for (const h of ["x-http-method-override", "x-method-override", "x-http-method"]) {
     if (headers.has(h)) throw new Error(`The ${h} header is not allowed`);

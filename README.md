@@ -86,13 +86,14 @@ Design and threat model: [docs/design-credential-broker.md](docs/design-credenti
 
 ## Tools
 
-Once connected, Claude sees seven tools. You don't call them yourself; just ask Claude in plain language.
+Once connected, Claude sees nine tools. You don't call them yourself; just ask Claude in plain language.
 
 | Tool | What it does | Needs your approval? |
 |---|---|---|
 | **`api_request`** | The main tool. One authenticated HTTPS call to any API using a stored secret; returns the response with the secret redacted. JSON bodies, query params, headers, file uploads, OAuth refresh and AWS signing. | Only for risky calls (see [Approvals](#approvals-for-risky-actions)) |
 | **`run_code`** | Multi-step work: Claude writes JavaScript that the server runs in an isolated sandbox. Loops, parallel calls, AWS, filtering big responses, all in one tool call. | Pauses for the same risky calls |
 | **`open_gateway`** | For agents with a shell (Claude Code, cloud sessions): use `curl`, SDKs and the real `aws` CLI through the server, with no real credential in the sandbox. | **Always**, with a must-tick box |
+| **`memory`** | Claude's long-term notes, kept between conversations: `list`, `get`, `create` and `update` in one tool. Good for preferences, project facts and "use this secret for that account". Text that looks like a token is refused. Shared by everyone in `ALLOWED_EMAILS`. | No |
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
 | `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value: changing only hosts, approval, allow or note keeps the stored token, and placeholder values like `REPLACE_ME` are refused. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |

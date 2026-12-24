@@ -9,6 +9,7 @@ import { createServer, type Env } from "./server";
 
 export type { Env } from "./server";
 export { ApprovalStore } from "./approval-store";
+export { MemoryStore } from "./memory-store";
 export { Broker, RunSegment } from "./broker-rpc"; // RPC entrypoints: run_code sandboxes (Broker) and run segments (RunSegment)
 
 let provider: OAuthProvider<Env> | undefined;
