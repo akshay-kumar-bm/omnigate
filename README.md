@@ -436,6 +436,7 @@ allow: POST sheets.googleapis.com/v4/spreadsheets/<sheet id>/values/*:append
 - `approve: writes`: every `POST`/`PUT`/`PATCH`/`DELETE` with this secret needs approval. Reads don't.
 - `approve: all`: every call, reads included (for production secrets).
 - `allow: METHOD host/path`: the only writes that skip approval. Exact host, whole path, `*` matches within one path segment. An allow line never waives approval for `DELETE` or the destructive patterns above.
+- `ask: METHOD host/path`: this call always needs approval, even without `approve:` and even if an `allow:` line covers it, e.g. `ask: POST api.github.com/user/repos`. Any method, or `aws service:Action`. Set it with `set_secret` (`ask`).
 - `list_secrets` shows these rules, so Claude can prefer an allowed action (a draft instead of a send).
 
 **What you see:**

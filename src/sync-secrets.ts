@@ -116,7 +116,7 @@ export async function planSync(env: Env, a: SyncSecretsArgs): Promise<Plan> {
     if (!ENV_NAME.test(as)) throw new Error(`${as} is not a valid variable name on the platform; pass as`);
     if (a.platform === "github" && /^GITHUB_/i.test(as)) throw new Error(`GitHub does not allow secret names that start with GITHUB_; pass as for ${want.name}, e.g. ${as.replace(/^GITHUB_/i, "GH_")}`);
     if (!commentHosts(s.secretComment).length) warnings.push(`${want.name} has no hosts line: api_request may never send it anywhere, but this would give it to ${a.platform}`);
-    else if (commentPolicy(s.secretComment).approveWrites) warnings.push(`${want.name} normally needs your approval for writes; code on ${a.platform} can use it without asking`);
+    else if (commentPolicy(s.secretComment).approveWrites || commentPolicy(s.secretComment).ask.length) warnings.push(`${want.name} normally needs your approval for some calls; code on ${a.platform} can use it without asking`);
     return { name: want.name, path, as, reference: `\${${[environment, ...path.split("/").filter(Boolean), want.name].join(".")}}`, exists: (listed.secrets ?? []).some((x: any) => x.secretPath === folder && x.secretKey === as) };
   });
   const dup = items.find((x, i) => items.findIndex((y) => y.as === x.as) !== i);

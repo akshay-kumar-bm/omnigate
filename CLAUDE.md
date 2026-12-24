@@ -68,7 +68,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   re-signs). Same policy; approvals are bound to session + request so re-running the identical command works after approval.
 - `set_secret` (`src/set-secret.ts`, added at the owner's request): create or update a secret with its config: value (or a `vault:<name>`
   handle), type `token`/`oauth2_refresh`/`aws` (the latter two built as the JSON api_request expects), folder (created if missing), `hosts`,
-  `approval` none/writes/all, `allow` lines, `note`; omitted fields keep the current ones. ALWAYS needs approval with a must-tick box
+  `approval` none/writes/all, `allow` lines, `ask` lines (calls that always need approval; win over `allow`; `askRule` in `src/hosts.ts`; an unreadable one turns on `approve: writes`), `note`; omitted fields keep the current ones. ALWAYS needs approval with a must-tick box
   (changing `hosts:` decides where a token may go); the page flags new hosts, a replaced value and loosened approval, never shows the
   value, and the approval record holds only the argument hash. Never returns the value. The Infisical identity needs create/edit rights.
   A settings-only update (no value / oauth2 / aws given) never sends a value to Infisical, for every type, so the stored credential is kept.

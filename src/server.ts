@@ -53,6 +53,7 @@ const brief = (s: any) => {
   return {
     name: s?.secretKey, path: s?.secretPath, hosts: approvedHosts(s?.secretComment),
     ...(policy.approveWrites ? { approval: policy.approveAll ? "all" : "writes", ...(policy.allow.length ? { allow: policy.allow.map((r) => r.text) } : {}) } : {}),
+    ...(policy.ask.length ? { ask: policy.ask.map((r) => r.text) } : {}),
     ...(note ? { note } : {}),
   };
 };
@@ -198,7 +199,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
 
     server.registerTool(
       "list_secrets",
-      { description: "List the credentials available to api_request: name, folder (path), the hosts each may be sent to (empty = never sent, e.g. IDs), approval: \"writes\" if every write with it needs the user's approval (allow = the writes that don't) and any note. Values are never returned. Searches all folders by default.", inputSchema: z.object({ ...loc, recursive: z.boolean().default(true) }) },
+      { description: "List the credentials available to api_request: name, folder (path), the hosts each may be sent to (empty = never sent, e.g. IDs), approval: \"writes\" if every write with it needs the user's approval (allow = the writes that don't), ask: calls that always need approval, and any note. Values are never returned. Searches all folders by default.", inputSchema: z.object({ ...loc, recursive: z.boolean().default(true) }) },
       async (a) => {
         try {
           const b = base(a);
