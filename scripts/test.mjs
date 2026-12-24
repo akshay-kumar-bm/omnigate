@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 const out = ".wrangler/tests";
 rmSync(out, { recursive: true, force: true });
 const entries = readdirSync("test").filter((f) => f.endsWith(".test.ts")).map((f) => `test/${f}`);
-await build({ entryPoints: entries, bundle: true, platform: "node", format: "esm", target: "node22", outdir: out, outExtension: { ".js": ".mjs" }, logLevel: "warning" });
+await build({ entryPoints: entries, bundle: true, platform: "node", format: "esm", target: "node22", outdir: out, outExtension: { ".js": ".mjs" }, loader: { ".wasm": "empty" }, logLevel: "warning" }); // the QuickJS engine is not run here
 const files = readdirSync(out).filter((f) => f.endsWith(".mjs")).map((f) => `${out}/${f}`);
 const r = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit" });
 process.exit(r.status ?? 1);

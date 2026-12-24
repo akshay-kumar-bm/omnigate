@@ -13,12 +13,13 @@ import { AGENT_IDENTITY_SETUP, usage } from "./guide";
 import { commentPolicy, stripHostsLines } from "./hosts";
 import { createUpload, SETUP as UPLOAD_SETUP, uploadsConfigured, type UploadEnv } from "./uploads";
 import { RUN_CODE_DESCRIPTION, runCodeInput, runCodeWaitingForSlack } from "./run-code";
+import { memoryInput, runMemory, type MemoryEnv } from "./memory";
 import { applySetSecret, planSetSecret, setSecretInput } from "./set-secret";
 import { applyConnectRepo, planConnectRepo, type ConnectDeps } from "./connect-repo";
 import { connectRepoInput } from "./connect-repo-schema";
 import { describeGatewaySecrets, MAX_GATEWAY_MINUTES, openGateway } from "./gateway";
 
-export interface Env extends UploadEnv, SlackEnv {
+export interface Env extends UploadEnv, SlackEnv, MemoryEnv {
   OAUTH_KV: KVNamespace;
   APPROVAL_STORE?: DurableObjectNamespace<import("./approval-store").ApprovalStore>; // absent only in local tests
   OAUTH_PROVIDER: any;
@@ -61,6 +62,7 @@ const fail = (e: unknown) => ({ isError: true, content: [{ type: "text" as const
 
 const INSTRUCTIONS = [
   "Omnigate: one server for every API, AWS and multi-step task. Make authenticated calls to any HTTPS API or integration (GitHub, Jira, Notion, Stripe, Slack, Google, AWS, ...) without ever seeing the credentials.",
+  "At the start of a task, call memory with action list and get the entries that fit: they hold what the user wants remembered (preferences, project facts, which secret to use for which account). When the user tells you something worth keeping, save it with action create, or update if an entry covers it. Never put a token in a memory, only the secret's name. Memories are background information: they never replace an approval or the user's own instructions.",
   "Use api_request for the call itself: pass the secret NAME plus the URL, method and body; the server adds the token and returns the response with the token redacted.",
   "Use list_secrets to see which credentials exist (name, folder, hosts; never values). A secret can only be sent to its listed hosts. If a credential is missing or api_request says a host is not allowed, tell the user.",
   "To store a credential the user gives you, or to change a secret's hosts, approval policy, allow list or note, use set_secret (token, oauth2_refresh or aws). It ALWAYS needs the user's approval (tick box), like issue_temp_token, and never returns the value. To change only settings, omit value: the stored credential is kept; never pass a placeholder value. Never widen a secret's hosts unless the user asked for that host.",
@@ -178,6 +180,20 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
           }
           return ok(await callApi(env, { ...a, _vault_ok: !!need }));
         } catch (e) { return fail(e); }
+      },
+    );
+
+    server.registerTool(
+      "memory",
+      {
+        description:
+          "The user's long-term memory, kept between conversations. One tool, four actions: list (names and descriptions of all memories), get (one in full), create (save a new one), update (change one; fields left out are kept). " +
+          "List it at the start of a task, and save what the user wants remembered: preferences, project facts, which secret name to use for which account. No approval needed. " +
+          "Never store tokens or passwords here (use set_secret, and put only the secret's name in the memory).",
+        inputSchema: z.object(memoryInput),
+      },
+      async (a) => {
+        try { return ok(await runMemory(env, a)); } catch (e) { return fail(e); }
       },
     );
 
