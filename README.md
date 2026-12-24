@@ -419,9 +419,10 @@ Some actions need a human, and the **server** enforces it, not the model.
   - URLs ending in a trash/delete action (`/trash`, `/delete`, `/batchDelete`, `/emptyTrash`, `:delete`)
   - Gmail send (`messages/send`, `drafts/send`), which can't be undone
   - destructive AWS actions (see [AWS](#aws))
+- creating a GitHub repository, including from a template or by forking
 - `open_gateway` and `issue_temp_token`, every time
 
-Everything else (reads, creates, ordinary updates) runs right away, unless you turn on strict mode.
+Everything else (reads, other creates, ordinary updates) runs right away, unless you turn on strict mode.
 
 **Strict mode for powerful credentials.** Pattern detection can't know every way an API can lose data (a Docs `batchUpdate` delete, a Gmail label, sharing a Drive file). So for a powerful token, flip the rule in the secret's comment:
 
