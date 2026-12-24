@@ -5,7 +5,7 @@ export interface RawStorage {
   get<T>(key: string): Promise<T | undefined>;
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<unknown>;
-  list<T>(): Promise<Map<string, T>>;
+  list<T>(options?: { prefix?: string }): Promise<Map<string, T>>;
 }
 interface Entry { v: string; x: number }
 

@@ -16,6 +16,7 @@ export interface UploadEnv {
 }
 
 export const UPLOAD_PREFIX = "tmp/";
+export const KEEP_PREFIX = "memory/"; // files attached to memories; no delete rule may cover it
 const PUT_DEFAULT = 300;
 const GET_DEFAULT = 3600;
 const GET_MAX = 86_400;
@@ -25,7 +26,7 @@ const GET_MAX = 86_400;
 const MIME: Record<string, string> = {
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
   txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json", html: "text/html", zip: "application/zip",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", mp3: "audio/mpeg", mp4: "video/mp4", mov: "video/quicktime",
 };
 export function contentTypeFor(filename: string, given?: string): string {
@@ -119,11 +120,12 @@ export async function createUpload(e: UploadEnv, a: { filename?: string; content
 }
 
 // Read a file that get_upload_url stored, so api_request can send it to another API without the bytes passing through the chat.
-// Only objects this feature created are readable: the reference must be a key (or the download URL) under tmp/<uuid>/<name> in our
+// Only objects this server created are readable: the reference must be a key (or the download URL) under tmp/<uuid>/<name>, or
+// memory/<uuid>/<name> for a file kept with a memory, in our
 // own bucket. Any other URL is refused, so this cannot be used to make the Worker fetch arbitrary addresses. The Worker signs its own
 // request, so the link's expiry does not matter.
 export const MAX_STORED_BYTES = 40 * 1024 * 1024; // held in memory, briefly twice (chunks + joined copy, or bytes + form), so this is about the safe top under the Worker's 128 MB
-const KEY_RE = /^tmp\/[0-9a-f-]{36}\/[A-Za-z0-9._-]{1,120}$/;
+const KEY_RE = /^(?:tmp|memory)\/[0-9a-f-]{36}\/[A-Za-z0-9._-]{1,120}$/;
 
 export function storedKey(e: UploadEnv, ref: string): string {
   let key = ref.trim();
@@ -147,6 +149,34 @@ export async function fetchStored(e: UploadEnv, ref: string): Promise<{ bytes: U
   const bytes = new Uint8Array(await r.arrayBuffer());
   if (bytes.length > MAX_STORED_BYTES) throw new Error(`Stored file is too large to forward (max ${MAX_STORED_BYTES / 1024 / 1024} MB)`);
   return { bytes, contentType: r.headers.get("content-type") ?? "application/octet-stream", name: key.split("/").pop()! };
+}
+
+// The memory tool's files. keepStored copies an uploaded file from tmp/ (deleted after a day) to memory/ (kept), inside R2, so
+// the bytes never pass through the Worker. `check` sees the file's details first and may throw to refuse it.
+export async function keepStored(e: UploadEnv, ref: string, check: (info: { name: string; content_type: string; bytes: number }) => Promise<void>) {
+  if (!uploadsConfigured(e)) throw new Error("File storage is not set up on this server, so files cannot be kept (get_upload_url shows the setup steps)");
+  const from = storedKey(e, ref);
+  const head = await client(e).fetch(objectUrl(e, from), { method: "HEAD", headers: { "accept-encoding": "identity" }, signal: AbortSignal.timeout(30_000) });
+  if (head.status === 404) throw new Error("The uploaded file was not found. Upload it first (run the curl from get_upload_url); uploads are deleted after a day");
+  if (!head.ok) throw new Error(`Could not read the uploaded file (status ${head.status})`);
+  const info = { name: from.split("/").pop()!, content_type: head.headers.get("content-type") ?? "application/octet-stream", bytes: Number(head.headers.get("content-length") ?? 0) };
+  if (info.bytes > MAX_STORED_BYTES) throw new Error(`The file is too large to keep (max ${MAX_STORED_BYTES / 1024 / 1024} MB)`);
+  await check(info);
+  const key = `${KEEP_PREFIX}${crypto.randomUUID()}/${info.name}`;
+  const r = await client(e).fetch(objectUrl(e, key), {
+    method: "PUT",
+    headers: { "x-amz-copy-source": `/${e.R2_BUCKET}/${from}` },
+    signal: AbortSignal.timeout(60_000),
+  });
+  // S3 can report a failed copy inside a 200 response.
+  if (!r.ok || !(await r.text()).includes("<CopyObjectResult")) throw new Error(`Could not keep the file (status ${r.status})`);
+  return { key, ...info };
+}
+
+export async function downloadLink(e: UploadEnv, key: string) {
+  if (!uploadsConfigured(e)) return { note: "File storage is not set up on this server, so no download link can be made" };
+  const expires = seconds(e.UPLOAD_GET_SECONDS, GET_DEFAULT, GET_MAX);
+  return { download_url: await presign(e, "GET", key, expires), expires_in_seconds: expires, note: "Anyone with the link can read the file until it expires. To attach the file in another API, pass the URL as body_source or a multipart file's source." };
 }
 
 // The download side: api_request's save_response writes an API's response (e.g. generated audio) here instead of returning it,

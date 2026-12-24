@@ -45,7 +45,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   token per isolate until a minute before expiry, sends it as Bearer and redacts all three values. A secret whose value is
   such JSON is never sent as is: with auth_type left out (or bearer) it uses oauth2_refresh automatically, and any other
   auth_type is refused (`isOAuthSecret`). `auth_type` has no schema default, so "left out" stays visible to the server. Providers that invalidate
-  the old refresh token on each refresh are not supported (the server cannot write secrets). Uploads: `multipart` or `body_base64` (5 MB cap), or `body_source` / a multipart file's `source` = the download URL (or key) from `get_upload_url`: the Worker reads the stored file from R2 itself and forwards it (40 MB cap, held in memory); only keys under `tmp/<uuid>/` in our bucket are readable, never other URLs (`fetchStored` in `src/uploads.ts`). Redirects are not followed. A `User-Agent: omnigate` is added when the caller sends none (GitHub answers 403 without one). Upstream timeout is 3 minutes (`TIMEOUT_MS` in `src/api-call.ts`; high-quality image generation needs it).
+  the old refresh token on each refresh are not supported (the server cannot write secrets). Uploads: `multipart` or `body_base64` (5 MB cap), or `body_source` / a multipart file's `source` = the download URL (or key) from `get_upload_url`: the Worker reads the stored file from R2 itself and forwards it (40 MB cap, held in memory); only keys under `tmp/<uuid>/` (or `memory/<uuid>/`, files kept with memories) in our bucket are readable, never other URLs (`fetchStored` in `src/uploads.ts`). Redirects are not followed. A `User-Agent: omnigate` is added when the caller sends none (GitHub answers 403 without one). Upstream timeout is 3 minutes (`TIMEOUT_MS` in `src/api-call.ts`; high-quality image generation needs it).
   Downloads: `save_response: true` stores a 2xx body in R2 (`saveStored`, same `tmp/<uuid>/` keys) and returns a presigned
   download URL instead of the body (40 MB cap; refused if the bytes contain the secret; storage checked before the call).
 - `issue_temp_token`: short-lived Infisical token (limited agent identity) for CLIs like aws; ALWAYS needs approval with a
@@ -82,8 +82,10 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   platform connection is an existing Infisical App Connection or one made from a stored token (`connection_secret`; github, vercel, trigger-dev,
   cloudflare). Never returns values. The Infisical identity needs Secret Syncs and App Connections rights (`SYNC_PERMISSION_HELP`). At most 20 secrets
   per call (free plan: 50 outbound requests). Tests: `test/sync-secrets.test.ts`.
-- `memory` (added at the owner's request): one tool, `action` list/get/create/update, for notes kept between conversations. No approval; create never overwrites,
+- `memory` (added at the owner's request): one tool, `action` list/search/get/create/update, for notes, skills and documents (`type`) kept between conversations. No approval; create never overwrites,
   each memory is in a `project` (default `general`; names are unique per project) and list returns a text tree (`memoryTree`),
+  `[[name]]` / `[[project/name]]` in the text links items (get shows both directions), text is stored apart from the metadata (`text:` / `mem:` keys),
+  and `file` copies an upload from `tmp/` to `memory/<uuid>/` in R2 (`keepStored`; no lifecycle rule may cover `memory/`; replaced files are kept, not deleted),
   update never creates. Notes go back to the model as plain text and are shared by all `ALLOWED_EMAILS`, so known token formats are refused (`looksLikeCredential`).
   Tests: `test/memory.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
