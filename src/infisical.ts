@@ -39,9 +39,14 @@ async function call(env: InfisicalEnv, method: string, path: string, opts: { que
   return data;
 }
 
+// Folder of the references sync_secrets makes (sync-secrets.ts). Left out of name lookup and list_secrets: they repeat the
+// names of real secrets.
+export const SYNC_ROOT = "/omnigate-syncs";
+
 export const infisical = {
-  // Any other Infisical endpoint as Omnigate's own identity (connect_repo: identities, OIDC auth, project access).
+  // Any other Infisical endpoint as Omnigate's own identity (sync_secrets: connections and secret syncs).
   request: call,
+  isSyncPath: (path: unknown) => path === SYNC_ROOT || String(path ?? "").startsWith(`${SYNC_ROOT}/`),
   listSecrets: (env: InfisicalEnv, q: { projectId: string; environment: string; secretPath: string; recursive: boolean }) =>
     call(env, "GET", "/api/v4/secrets", {
       query: { ...q, recursive: String(q.recursive), viewSecretValue: "false", expandSecretReferences: "false", includeImports: "false" },
@@ -103,7 +108,7 @@ export const infisical = {
       query: { ...q, secretPath: "/", recursive: "true", viewSecretValue: "false", expandSecretReferences: "false", includeImports: "false" },
     });
     const idx = new Map<string, string[]>();
-    for (const x of r.secrets ?? []) idx.set(x.secretKey, [...(idx.get(x.secretKey) ?? []), String(x.secretPath ?? "/")]);
+    for (const x of r.secrets ?? []) if (!infisical.isSyncPath(x.secretPath)) idx.set(x.secretKey, [...(idx.get(x.secretKey) ?? []), String(x.secretPath ?? "/")]);
     return idx;
   },
 };

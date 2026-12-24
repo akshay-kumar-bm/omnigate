@@ -12,6 +12,8 @@ const KEYS = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "SLACK_APPROVAL_CHANNEL
 const FRESH_MS = 10 * 60_000;   // reuse a complete set this long
 const RETRY_MS = 60_000;        // after a failure, an incomplete set or a forced refresh, wait at least this long
 
+export const slackSecretsPath = (env: SlackLoadEnv) => env.SLACK_SECRETS_PATH ?? "/slack";
+
 let loadedAt = 0;
 let complete = false;
 let inflight: Promise<boolean> | null = null;
@@ -26,7 +28,7 @@ export async function loadSlackSettings(env: SlackEnv & SlackLoadEnv, opts: { re
   inflight ??= (async () => {
     try {
       const r = await infisical.listSecretValues(env as InfisicalEnv, {
-        projectId: env.INFISICAL_PROJECT_ID!, environment: env.DEFAULT_ENVIRONMENT ?? "dev", secretPath: env.SLACK_SECRETS_PATH ?? "/slack",
+        projectId: env.INFISICAL_PROJECT_ID!, environment: env.DEFAULT_ENVIRONMENT ?? "dev", secretPath: slackSecretsPath(env),
       });
       const v: Record<string, string> = {};
       for (const k of KEYS) if (r.get(k)) v[k] = r.get(k)!.trim();

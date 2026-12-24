@@ -15,8 +15,7 @@ import { createUpload, SETUP as UPLOAD_SETUP, uploadsConfigured, type UploadEnv 
 import { RUN_CODE_DESCRIPTION, runCodeInput, runCodeWaitingForSlack } from "./run-code";
 import { memoryInput, runMemory, type MemoryEnv } from "./memory";
 import { applySetSecret, planSetSecret, setSecretInput } from "./set-secret";
-import { applyConnectRepo, planConnectRepo, type ConnectDeps } from "./connect-repo";
-import { connectRepoInput } from "./connect-repo-schema";
+import { applySync, listSyncs, planSync, syncSecretsInput } from "./sync-secrets";
 import { describeGatewaySecrets, MAX_GATEWAY_MINUTES, openGateway } from "./gateway";
 
 export interface Env extends UploadEnv, SlackEnv, MemoryEnv {
@@ -66,7 +65,7 @@ const INSTRUCTIONS = [
   "Use api_request for the call itself: pass the secret NAME plus the URL, method and body; the server adds the token and returns the response with the token redacted.",
   "Use list_secrets to see which credentials exist (name, folder, hosts; never values). A secret can only be sent to its listed hosts. If a credential is missing or api_request says a host is not allowed, tell the user.",
   "To store a credential the user gives you, or to change a secret's hosts, approval policy, allow list or note, use set_secret (token, oauth2_refresh or aws). It ALWAYS needs the user's approval (tick box), like issue_temp_token, and never returns the value. To change only settings, omit value: the stored credential is kept; never pass a placeholder value. Never widen a secret's hosts unless the user asked for that host.",
-  "To let a GitHub repo's Actions workflows read Infisical secrets with no secret stored in GitHub, use connect_repo: it sets up a read-only Infisical identity that trusts only that repo's GitHub OIDC tokens (one branch or deployment environment, one folder) and opens a draft pull request adding the Infisical step. It ALWAYS needs the user's approval (tick box), never returns secret values and never merges: the user reviews and merges the PR.",
+  "When the user wants their own app or workflow (GitHub Actions, Vercel, Trigger.dev, Cloudflare Workers, ...) to use a stored token, use sync_secrets: Infisical then delivers it there and keeps it updated, with nothing running through this server. It ALWAYS needs the user's approval (tick box). Send only the secrets that app needs, and never write a token into code or a workflow file.",
   "Secrets are organised in one folder per service (e.g. /notion/NOTION_TOKEN). api_request finds a secret by name in any folder; pass path only if the same name exists in several.",
   "Destructive api_request calls always need the user's approval, enforced by the server: DELETE requests, GraphQL delete/archive-style mutations, bodies that set archived/trashed/deleted to true, trash/delete-style URLs and Gmail send, plus every write with a secret marked approval: \"writes\" (except its allow list). Prefer actions that need no approval (e.g. create a Gmail draft rather than send). The first call returns approval_required with a link; give the link to the user, wait until they say they approved it, then repeat the identical call with approval_id. An approval works once, for that exact action, for 15 minutes. Never try to work around it. If the user has Slack approvals set up, they get an Approve / Reject card in Slack and the call waits for their press: when they approve in time, the call simply returns the result; if it still returns approval_required with notified: \"slack\", tell them to press Approve on the Slack card and repeat the call with approval_id when they say so.",
   "For multi-step work (several calls, loops, parallel calls, conditions, AWS work) use run_code: write JavaScript that calls api.get/post/..., aws.call (DynamoDB, SSM, EC2, ...) and aws.request (S3); it runs on the server, never sees credentials, and the same approvals apply. When run_code returns checkpoint: true or approval_required, resume by calling run_code with ONLY resume_run_id (plus approval_id if one was given, after the user approves). Do NOT resend code, purpose or input: the server keeps the original code and replays finished calls. Repeat until ok: true.",
@@ -204,7 +203,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
         try {
           const b = base(a);
           const r = await infisical.listSecrets(env, { ...b, recursive: a.recursive });
-          return ok({ environment: b.environment, secrets: (r.secrets ?? []).map(brief) });
+          return ok({ environment: b.environment, secrets: (r.secrets ?? []).filter((s: any) => !infisical.isSyncPath(s.secretPath)).map(brief) });
         } catch (e) { return fail(e); }
       },
     );
@@ -352,36 +351,22 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
     );
 
     server.registerTool(
-      "connect_repo",
+      "sync_secrets",
       {
         description:
-          "Let one GitHub repo's Actions workflows read secrets from Infisical at run time, with no secret stored in GitHub. In one call it (1) creates or reuses an Infisical machine identity with OIDC auth that trusts only GitHub's signed tokens for that repo (its id, plus one branch or one GitHub deployment environment), with read-only access to one environment and folder (optionally only some secret names) and 10-minute tokens, and (2) opens a draft pull request in the repo that adds Infisical/secrets-action (method oidc, pinned by commit) and id-token: write to a workflow, or a new example workflow. " +
-          "Use it when the user wants a repo's workflows to get secrets from Infisical without copying them into GitHub. ALWAYS needs the user's approval with a tick box: the first call returns approval_required + a link; after they approve, repeat the identical call with approval_id. " +
-          "It never reads or returns secret values and never merges: tell the user to review and merge the pull request. Omnigate's own Infisical identity must be allowed to create machine identities and manage the project; if not, the error says exactly what the owner has to grant.",
-        inputSchema: z.object(connectRepoInput),
+          "Connect stored tokens to the platforms that run the user's code: GitHub Actions, Vercel, Trigger.dev, Cloudflare Workers/Pages, Netlify, Railway and every other destination Infisical's Secret Syncs support. Infisical delivers the chosen secrets there and updates them automatically when they change; apps then use them as normal environment variables or GitHub secrets, without calling this server. " +
+          "action list shows the syncs (with status and errors) and the platform connections. action create sets up a sync, or adds secrets to an existing one with the same name. Find the destination's ids with api_request first (e.g. GET api.vercel.com/v9/projects). " +
+          "create ALWAYS needs the user's approval with a tick box: the first call returns approval_required + a link; after they approve, repeat the identical call with approval_id. Values are never returned, and variables already on the platform are kept unless they have the same name. To stop a sync, the user deletes it in Infisical.",
+        inputSchema: z.object(syncSecretsInput),
       },
       async (a) => {
         try {
-          const deps: ConnectDeps = {
-            gh: async (method, path, body) => {
-              const r = (await callApi(env, {
-                url: `https://api.github.com${path}`, method, secret: a.github_secret, auth_type: "bearer",
-                headers: { accept: "application/vnd.github+json", "user-agent": "omnigate-connect-repo", "x-github-api-version": "2022-11-28" },
-                ...(body === undefined ? {} : { body }),
-              })) as { status: number; body: string };
-              let json: any = null;
-              try { json = r.body ? JSON.parse(r.body) : null; } catch { /* not JSON */ }
-              return { status: r.status, json, text: r.body };
-            },
-            inf: (method, path, opts) => infisical.request(env, method, path, opts),
-            infisicalHost: env.INFISICAL_HOST,
-            defaultEnvironment: env.DEFAULT_ENVIRONMENT,
-            mainProjectId: env.INFISICAL_PROJECT_ID,
-          };
-          const plan = await planConnectRepo(deps, a); // read-only checks before asking the human
-          const held = await gate("connect_repo", a, plan.spec);
+          if (a.action === "list") return ok(await listSyncs(env));
+          const plan = await planSync(env, a); // read-only checks before asking the human
+          const held = await gate("sync_secrets", a, plan.spec);
           if (held) return held;
-          return ok(await applyConnectRepo(deps, a, await planConnectRepo(deps, a))); // re-planned: the repo may have changed meanwhile
+          // Re-planned: Infisical may have changed while the human decided.
+          return ok(await applySync(env, a, await planSync(env, a)));
         } catch (e) { return fail(e); }
       },
     );
