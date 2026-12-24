@@ -1,14 +1,13 @@
 // Which calls need a human, and what the approval page shows. One place for every way in (api_request, run_code,
 // the gateway), so the rules cannot drift apart:
 //  - destructive patterns (destructive.ts) and, for AWS, destructive or always-ask actions (aws.ts);
-//  - creating a GitHub repository (destructive.ts);
 //  - vault values sent to a host they are not bound to;
 //  - `approve: all` on the secret (every call), or `approve: writes` (every write no `allow:` line covers);
 //  - an `ask:` line on the secret that names the call (wins over `allow:`).
 // For AWS, "write" is decided by the action (most AWS reads are POSTs), not by the HTTP method.
 import { classifyAws, isAwsHost, type AwsInfo } from "./aws";
 import { resolveSecret, vaultHostProblems, type ApiCallArgs, type ApiCallEnv } from "./api-call";
-import { destructiveReason, repoCreationReason } from "./destructive";
+import { destructiveReason } from "./destructive";
 import { askRule, awsActionAllowed, awsAskRule, commentPolicy, writeAllowed } from "./hosts";
 import { describeRequest, summarizeRequest, type Row } from "./preview";
 import type { ApprovalSpec } from "./approvals";
@@ -33,8 +32,6 @@ export async function approvalNeed(env: ApiCallEnv, a: ApiCallArgs, headers?: He
   } else {
     const d = destructiveReason(method, a.body, a.url);
     if (d) return { why: d, destructive: true };
-    const c = repoCreationReason(method, a.body, a.url);
-    if (c) return { why: c, destructive: false };
   }
   const stray = await vaultHostProblems(env, a);
   if (stray.length) return { why: `sends ${stray.join(", ")} to a host it was not created for`, destructive: true, aws };

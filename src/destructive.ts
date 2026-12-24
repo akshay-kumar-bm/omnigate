@@ -59,21 +59,3 @@ export function destructiveReason(method: string, body: unknown, url?: string): 
   const key = flagged(obj);
   return key ? `request body sets "${key}": true` : null;
 }
-
-// Creating a GitHub repository also needs a human (owner's request). It is not destructive, so the card is a plain
-// write request. Covers user and org repos, repos made from a template, forks, and the GraphQL mutations.
-const GITHUB_REPO_CREATE = /^\/(user\/repos|orgs\/[^/]+\/repos|repos\/[^/]+\/[^/]+\/(generate|forks))$/i;
-const GRAPHQL_REPO_CREATE = /\b(createRepository|cloneTemplateRepository)\b/;
-export function repoCreationReason(method: string, body: unknown, url: string): string | null {
-  if (method !== "POST") return null;
-  let u: URL;
-  try { u = new URL(url); } catch { return null; } // callApi rejects it
-  if (u.hostname.toLowerCase() !== "api.github.com") return null;
-  let path = u.pathname;
-  try { path = decodeURIComponent(path); } catch { /* keep the raw path */ }
-  path = path.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
-  if (GITHUB_REPO_CREATE.test(path)) return "creates a GitHub repository";
-  const gql = /^\/graphql$/i.test(path) ? graphqlText(body) : null;
-  const doc = gql === null ? "" : stripGraphqlNoise(gql);
-  return /\bmutation\b/i.test(doc) && GRAPHQL_REPO_CREATE.test(doc) ? "creates a GitHub repository (GraphQL)" : null;
-}
