@@ -40,8 +40,6 @@ async function call(env: InfisicalEnv, method: string, path: string, opts: { que
 }
 
 export const infisical = {
-  // Any other Infisical endpoint as Omnigate's own identity (connect_repo: identities, OIDC auth, project access).
-  request: call,
   listSecrets: (env: InfisicalEnv, q: { projectId: string; environment: string; secretPath: string; recursive: boolean }) =>
     call(env, "GET", "/api/v4/secrets", {
       query: { ...q, recursive: String(q.recursive), viewSecretValue: "false", expandSecretReferences: "false", includeImports: "false" },

@@ -74,27 +74,16 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   A settings-only update (no value / oauth2 / aws given) never sends a value to Infisical, for every type, so the stored credential is kept.
   Placeholder values (`REPLACE_ME`, `<token>`, `unchanged`, `***`, ...; `looksLikePlaceholder`) are refused, so a model without the real
   value can't overwrite it. A name that lives in another folder is pointed to, not re-created. Tests: `test/set-secret.test.ts`.
-- `connect_repo` (`src/connect-repo.ts`, input in `src/connect-repo-schema.ts`, added at the owner's request): lets one GitHub repo's
-  Actions workflows read Infisical secrets with nothing stored in GitHub. Creates or reuses machine identity `github-<owner>-<repo>`
-  (org role no-access) with OIDC auth bound to GitHub's issuer, audience `https://github.com/<owner>`, subject
-  `repo:<owner>/<repo>:ref:refs/heads/<branch>` (or `:environment:<env>`; prefix read from the repo's OIDC sub settings, custom
-  templates refused) and claims repository + repository_id; 10-minute tokens. Project access: role no-access plus one additional
-  privilege (secrets describeSecret + readValue, environment/secretPath `$eq`, optional secretName `$in`), or the viewer role with
-  `access: "project_viewer"` (refused on the main project). Then a branch, one Verified commit (GraphQL createCommitOnBranch) and a
-  draft PR adding `Infisical/secrets-action` pinned by commit + `id-token: write` to a workflow (line-based YAML edit that refuses what
-  it can't edit safely) or a new `.github/workflows/infisical-secrets.yml`. Never merges, never reads values. ALWAYS needs approval
-  with a must-tick box; plan (read-only) before the gate, re-plan after. A failure before the PR deletes an identity it just created.
-  Omnigate's own identity needs org rights to manage machine identities and project Admin (`PERMISSION_HELP`). The `deps` (gh, inf)
-  are injected so `src/connect-repo.ts` has no runtime imports. Tests: `test/connect-repo.test.ts`.
 - `memory` (added at the owner's request): one tool, `action` list/get/create/update, for notes kept between conversations. No approval; create never overwrites,
   update never creates. Notes go back to the model as plain text and are shared by all `ALLOWED_EMAILS`, so known token formats are refused (`looksLikeCredential`).
   Tests: `test/memory.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
-  metadata, to save tokens. That is the whole tool list (9 tools), kept short for small models. There are deliberately NO tools to
+  metadata, to save tokens. That is the whole tool list (8 tools), kept short for small models. There are deliberately NO tools to
+  connect GitHub repos (`connect_repo` was removed at the owner's request; `api_request` covers it),
   delete secrets or memories, list folders/environments or show guides. Do not add them without being asked. All tool results are compact JSON (no indentation).
 
 **Approvals:** destructive `api_request` calls (DELETE, GraphQL delete/archive-style mutations, bodies setting
-archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token`, `set_secret` and `connect_repo` need a human: the
+archived/trashed/deleted true, URLs ending in /trash, /delete, /batchDelete, /emptyTrash or `:delete`, and Gmail send; see `src/destructive.ts`) and every `issue_temp_token` and `set_secret` need a human: the
 first call returns `approval_required` + a link (`src/approvals.ts`); the user signs in with Google once (12 h session cookie), then each link is one click; the repeat
 call with `approval_id` runs once, only for the exact same arguments, within 15 minutes. Never bypass or weaken this.
 With Slack set up the request is also a Slack card; an approve or reject there is recorded the same way and the waiting call

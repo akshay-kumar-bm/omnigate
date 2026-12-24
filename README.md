@@ -86,7 +86,7 @@ Design and threat model: [docs/design-credential-broker.md](docs/design-credenti
 
 ## Tools
 
-Once connected, Claude sees nine tools. You don't call them yourself; just ask Claude in plain language.
+Once connected, Claude sees eight tools. You don't call them yourself; just ask Claude in plain language.
 
 | Tool | What it does | Needs your approval? |
 |---|---|---|
@@ -97,7 +97,6 @@ Once connected, Claude sees nine tools. You don't call them yourself; just ask C
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
 | `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value: changing only hosts, approval, allow or note keeps the stored token, and placeholder values like `REPLACE_ME` are refused. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
-| `connect_repo` | Let one GitHub repo's Actions workflows read Infisical secrets at run time with **no secret stored in GitHub**: creates a read-only Infisical identity that trusts only that repo's GitHub OIDC tokens (one branch or deployment environment, one folder, 10-minute tokens) and opens a draft PR adding the Infisical step. Never merges. | **Always**, with a must-tick box |
 | `issue_temp_token` | Last resort for interactive CLIs: a short-lived (1 hour max) Infisical token from a separate limited identity. | **Always**, with a must-tick box |
 
 ### Auth types for `api_request`
@@ -159,7 +158,6 @@ Copy the `id` it prints. Approvals and sign-in sessions use a Durable Object, wh
 2. Create a **Machine Identity** with **Universal Auth** (Organization → Access Control → Identities).
 3. Create a **Client Secret** for it. Copy the **Client ID** and **Client Secret**.
 4. Add the identity to your project with a role that can **read** secrets. To use `set_secret` (store or change secrets from Claude, always after your approval), give it a role that can also **create and edit** secrets and folders (e.g. Developer); with read-only access `set_secret` fails with a permission error and everything else works.
-   To use `connect_repo`, the identity also needs an organization role that can create and edit machine identities, and the Admin role in the project whose secrets the repos will read (so it can add the new identity and give it read-only access to one folder).
 5. Note the environment you'll use (default: `dev`).
 
 ### 5. Set up Google sign-in
