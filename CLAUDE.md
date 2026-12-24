@@ -61,7 +61,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
   outcome, `run:<id>:last`, was "failed"). Failed runs return `completed_calls`.
   The program (code/secrets/purpose/input) is stored with the run (`run:<id>:src`), so `run_code({resume_run_id, approval_id?})`
   is enough. Responses over 60 KB / `max_bytes` come back `truncated: true` with `body: null`, `body_text`, a `sample`
-  (`src/shape.ts`) and a hint; `pick` (JSONPath subset) keeps only some fields. api_request's own body is cut at 60,000 characters unless the call sets `max_chars` (up to 5,000,000).
+  (`src/shape.ts`) and a hint; `pick` (JSONPath subset) keeps only some fields. api_request's own body is cut at 5,000,000 characters (`MAX_BODY` in `src/api-call.ts`).
 - `open_gateway`: ALWAYS needs approval (tick box). Returns a gateway token (`gwt_...`, max 60 min) for named secrets: HTTP via
   `/gw/<SECRET>/<host>/<path>`, AWS CLI via `AWS_ENDPOINT_URL=<worker>` + gateway key id + token as `AWS_SESSION_TOKEN` (the Worker
   re-signs). Same policy; approvals are bound to session + request so re-running the identical command works after approval.

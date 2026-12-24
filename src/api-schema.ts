@@ -33,7 +33,6 @@ export const apiRequestShape = {
   query_param: z.string().optional(),
   username: z.string().optional(),
   save_response: z.boolean().optional().describe("Store a successful (2xx) response body in temporary storage and return saved.download_url instead of the body. Use for binary output such as text-to-speech audio, images or file downloads. Error responses are returned as text as usual."),
-  max_chars: z.number().int().min(1000).max(5_000_000).optional().describe("Most characters of the response body to return (default 60000, max 5000000). A longer body is cut and truncated is true. Raise it only when the whole body is needed: it all lands in the conversation."),
   path: z.string().optional().describe("Folder of the secret, e.g. /notion. If omitted, the secret is found by name in any folder (an error if the name exists in several)."),
   environment: z.string().optional().describe("Environment slug (default from config, e.g. dev)"),
 };

@@ -351,7 +351,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
               const r = (await callApi(env, {
                 url: `https://api.github.com${path}`, method, secret: a.github_secret, auth_type: "bearer",
                 headers: { accept: "application/vnd.github+json", "user-agent": "omnigate-connect-repo", "x-github-api-version": "2022-11-28" },
-                ...(body === undefined ? {} : { body }), _full_body: true,
+                ...(body === undefined ? {} : { body }),
               })) as { status: number; body: string };
               let json: any = null;
               try { json = r.body ? JSON.parse(r.body) : null; } catch { /* not JSON */ }
