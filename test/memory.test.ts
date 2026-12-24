@@ -27,12 +27,13 @@ async function connect(extra: Record<string, unknown> = {}) {
 
 test("create, list, get and update a memory with the one tool", async () => {
   const { client, memory } = await connect();
-  assert.deepEqual(await memory({ action: "list" }), { memories: [] });
+  assert.deepEqual(await memory({ action: "list" }), { total: 0, tree: "" });
   const text = "Use GITHUB_TOKEN_AKSHAY for my own repos.";
   assert.equal((await memory({ action: "create", name: "github-accounts", description: "Which GitHub token to use", content: text })).saved, "created");
 
-  const { memories } = await memory({ action: "list" });
-  assert.deepEqual(memories.map((m: any) => [m.name, m.description, "content" in m]), [["github-accounts", "Which GitHub token to use", false]]);
+  const list = await memory({ action: "list" });
+  assert.equal(list.total, 1);
+  assert.match(list.tree, /^general \(1\)\n└─ github-accounts: Which GitHub token to use \[\d{4}-\d\d-\d\d\]$/);
   assert.equal((await memory({ action: "get", name: "github-accounts" })).content, text);
 
   assert.equal((await memory({ action: "update", name: "github-accounts", content: "Changed." })).saved, "updated");
@@ -64,13 +65,47 @@ test("text holding a token is refused on create and update, and not echoed back"
   await memory({ action: "create", name: "ok", description: "d", content: "fine" });
   assert.match((await memory({ action: "update", name: "ok", content: token })).error, /set_secret/);
   assert.equal((await memory({ action: "get", name: "ok" })).content, "fine");
-  assert.equal((await memory({ action: "list" })).memories.length, 1);
+  assert.equal((await memory({ action: "list" })).total, 1);
   await client.close();
 });
 
 test("a full store refuses new memories but still updates", async () => {
   const core = new MemoryCore(rawStorage());
-  for (let i = 0; i < MAX_MEMORIES; i++) await core.create(`m${i}`, "d", "c");
-  assert.deepEqual(await core.create("one-more", "d", "c"), { ok: false, reason: "full" });
-  assert.equal((await core.update("m0", { content: "new" })).ok, true);
+  for (let i = 0; i < MAX_MEMORIES; i++) await core.create("general", `m${i}`, "d", "c");
+  assert.deepEqual(await core.create("p", "one-more", "d", "c"), { ok: false, reason: "full" });
+  assert.equal((await core.update("general", "m0", { content: "new" })).ok, true);
+});
+
+test("projects: the same name in two projects, a tree by project, and one project only", async () => {
+  const { client, memory } = await connect();
+  const day = new Date().toISOString().slice(0, 10);
+  await memory({ action: "create", project: "omnigate", name: "stack", description: "Tech used", content: "Worker" });
+  await memory({ action: "create", project: "agentflow", name: "stack", description: "Tech used", content: "Next.js" });
+  await memory({ action: "create", project: "omnigate", name: "tokens", description: "Which token\nto use", content: "x" });
+  await memory({ action: "create", name: "style", description: "How I like replies", content: "Short" });
+  assert.equal((await memory({ action: "list" })).tree, [
+    "agentflow (1)", `└─ stack: Tech used [${day}]`,
+    "general (1)", `└─ style: How I like replies [${day}]`,
+    "omnigate (2)", `├─ stack: Tech used [${day}]`, `└─ tokens: Which token to use [${day}]`,
+  ].join("\n"));
+  assert.equal((await memory({ action: "list", project: "agentflow" })).total, 1);
+
+  assert.equal((await memory({ action: "get", project: "agentflow", name: "stack" })).content, "Next.js");
+  assert.match((await memory({ action: "get", name: "stack" })).error, /agentflow, omnigate.*pass project/);
+  assert.equal((await memory({ action: "update", name: "tokens", content: "y" })).project, "omnigate"); // only one has it
+  await memory({ action: "update", project: "omnigate", name: "stack", content: "Worker and KV" });
+  assert.equal((await memory({ action: "get", project: "agentflow", name: "stack" })).content, "Next.js");
+  assert.match((await memory({ action: "get", project: "agentflow", name: "tokens" })).error, /in project agentflow/);
+  await client.close();
+});
+
+test("a memory saved before projects existed is in general and can be updated", async () => {
+  const s = rawStorage();
+  await s.put("mem:old", { name: "old", description: "d", content: "c", created_at: "2026-12-24T00:00:00.000Z", updated_at: "2026-12-24T00:00:00.000Z" });
+  const core = new MemoryCore(s);
+  assert.deepEqual((await core.list()).map((m) => [m.project, m.name]), [["general", "old"]]);
+  assert.equal((await core.create("general", "old", "d", "x")).ok, false);
+  assert.equal((await core.update("general", "old", { content: "new" })).ok, true);
+  assert.equal((await core.list()).length, 1);
+  assert.equal((await core.get("general", "old"))!.content, "new");
 });

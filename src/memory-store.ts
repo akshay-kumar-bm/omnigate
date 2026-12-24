@@ -5,8 +5,9 @@ import { MemoryCore } from "./memory-core";
 export class MemoryStore extends DurableObject {
   private core = new MemoryCore(this.ctx.storage as any);
 
-  list() { return this.core.list(); }
-  get(name: string) { return this.core.get(name); }
-  create(name: string, description: string, content: string) { return this.core.create(name, description, content); }
-  update(name: string, change: { description?: string; content?: string }) { return this.core.update(name, change); }
+  list(project?: string) { return this.core.list(project); }
+  get(project: string, name: string) { return this.core.get(project, name); }
+  projectsWith(name: string) { return this.core.projectsWith(name); }
+  create(project: string, name: string, description: string, content: string) { return this.core.create(project, name, description, content); }
+  update(project: string, name: string, change: { description?: string; content?: string }) { return this.core.update(project, name, change); }
 }

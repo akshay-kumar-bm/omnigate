@@ -2,13 +2,16 @@
 // (preferences, project facts, which secret to use for which account). Memories are returned to the model in plain
 // text, so they must never hold credentials: text that looks like one is refused and pointed to set_secret.
 import { z } from "zod";
-import { MAX_CONTENT, MAX_MEMORIES } from "./memory-core";
+import { DEFAULT_PROJECT, MAX_CONTENT, MAX_MEMORIES, type MemorySummary } from "./memory-core";
 
 export interface MemoryEnv { MEMORY_STORE?: DurableObjectNamespace<import("./memory-store").MemoryStore> }
 
+const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
 export const memoryInput = {
-  action: z.enum(["list", "get", "create", "update"]).describe("list: every memory's name and description; get: one memory in full; create: save a new one; update: change an existing one"),
-  name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional().describe("Short id, e.g. github-accounts (lowercase letters, digits, - and _). Required except for list"),
+  action: z.enum(["list", "get", "create", "update"]).describe("list: a tree of all projects and their memories (name, description, date); get: one memory in full; create: save a new one; update: change an existing one"),
+  project: z.string().regex(ID).optional().describe(`Project the memory belongs to, e.g. omnigate (same format as name). list: show only this project. create: default ${DEFAULT_PROJECT}, for things that fit no project. get and update: needed only if several projects have a memory with this name`),
+  name: z.string().regex(ID).optional().describe("Short id, e.g. github-accounts (lowercase letters, digits, - and _). Required except for list"),
   description: z.string().trim().min(1).max(200).optional().describe("One line saying what the memory is about, shown by list. Required for create"),
   content: z.string().trim().min(1).max(MAX_CONTENT).optional().describe("The information to remember. Required for create. On update it replaces the whole text, so get the memory first and send it back complete"),
 };
@@ -24,15 +27,33 @@ const CREDENTIALS = [
 ];
 export const looksLikeCredential = (text: string) => CREDENTIALS.some((re) => re.test(text));
 
+// One line per memory, grouped by project: compact for the model, and readable when shown to the user as is.
+export function memoryTree(memories: MemorySummary[]): string {
+  const projects = [...new Set(memories.map((m) => m.project))];
+  return projects.flatMap((p) => {
+    const own = memories.filter((m) => m.project === p);
+    return [`${p} (${own.length})`, ...own.map((m, i) => `${i === own.length - 1 ? "└─" : "├─"} ${m.name}: ${m.description.replace(/\s+/g, " ")} [${m.updated_at.slice(0, 10)}]`)];
+  }).join("\n");
+}
+
 export async function runMemory(env: MemoryEnv, a: MemoryArgs) {
   if (!env.MEMORY_STORE) throw new Error("Memory storage is not set up on this server (the MEMORY_STORE binding is missing)");
   const store = env.MEMORY_STORE.get(env.MEMORY_STORE.idFromName("global"));
 
-  if (a.action === "list") return { memories: await store.list() };
+  if (a.action === "list") {
+    const memories = await store.list(a.project);
+    return { total: memories.length, tree: memoryTree(memories) };
+  }
   if (!a.name) throw new Error(`name is required for action ${a.action}`);
-  const missing = () => new Error(`No memory named ${a.name}. Use action list to see the names, or create to save a new one.`);
+  let project = a.project ?? DEFAULT_PROJECT;
+  if (a.project === undefined && a.action !== "create") {
+    const found = await store.projectsWith(a.name);
+    if (found.length > 1) throw new Error(`Several projects have a memory named ${a.name} (${found.join(", ")}); pass project to choose one`);
+    project = found[0] ?? project;
+  }
+  const missing = () => new Error(`No memory named ${a.name}${a.project ? ` in project ${a.project}` : ""}. Use action list to see the names, or create to save a new one.`);
   if (a.action === "get") {
-    const memory = await store.get(a.name);
+    const memory = await store.get(project, a.name);
     if (!memory) throw missing();
     return memory;
   }
@@ -43,12 +64,12 @@ export async function runMemory(env: MemoryEnv, a: MemoryArgs) {
   if (a.action === "create" && (!a.description || !a.content)) throw new Error("description and content are required for action create");
   if (a.action === "update" && a.description === undefined && a.content === undefined) throw new Error("Pass description, content or both to update");
   const r = a.action === "create"
-    ? await store.create(a.name, a.description!, a.content!)
-    : await store.update(a.name, { description: a.description, content: a.content });
+    ? await store.create(project, a.name, a.description!, a.content!)
+    : await store.update(project, a.name, { description: a.description, content: a.content });
   if (!r.ok) {
     if (r.reason === "missing") throw missing();
-    if (r.reason === "exists") throw new Error(`A memory named ${a.name} already exists. Use action get to read it, then update to change it.`);
+    if (r.reason === "exists") throw new Error(`A memory named ${a.name} already exists in project ${project}. Use action get to read it, then update to change it.`);
     throw new Error(`Memory is full (${MAX_MEMORIES}). Update an existing memory instead of creating a new one.`);
   }
-  return { saved: a.action === "create" ? "created" : "updated", name: r.memory.name, updated_at: r.memory.updated_at };
+  return { saved: a.action === "create" ? "created" : "updated", project: r.memory.project, name: r.memory.name, updated_at: r.memory.updated_at };
 }
