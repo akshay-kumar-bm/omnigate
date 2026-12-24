@@ -187,7 +187,7 @@ export function createServer(env: Env, ctx?: ExecutionContext) {
       "memory",
       {
         description:
-          "The user's long-term memory, kept between conversations. One tool, four actions: list (a tree of all projects and their memories; show it to the user as is, in a code block, when they ask to see their memories), get (one in full), create (save a new one), update (change one; fields left out are kept). Memories are grouped by project: pass project when the information belongs to one. " +
+          "The user's long-term memory (their Second Brain), kept between conversations. When it is stored in Notion, the user reads and edits the same pages there, and results carry the page url. One tool, four actions: list (a tree of all projects and their memories; show it to the user as is, in a code block, when they ask to see their memories), get (one in full), create (save a new one), update (change one; fields left out are kept). Memories are grouped by project: pass project when the information belongs to one. " +
           "List it at the start of a task, and save what the user wants remembered: preferences, project facts, which secret name to use for which account. No approval needed. " +
           "Never store tokens or passwords here (use set_secret, and put only the secret's name in the memory).",
         inputSchema: z.object(memoryInput),
