@@ -86,7 +86,7 @@ Design and threat model: [docs/design-credential-broker.md](docs/design-credenti
 
 ## Tools
 
-Once connected, Claude sees eight tools. You don't call them yourself; just ask Claude in plain language.
+Once connected, Claude sees nine tools. You don't call them yourself; just ask Claude in plain language.
 
 | Tool | What it does | Needs your approval? |
 |---|---|---|
@@ -97,6 +97,7 @@ Once connected, Claude sees eight tools. You don't call them yourself; just ask 
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
 | `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value: changing only hosts, approval, allow or note keeps the stored token, and placeholder values like `REPLACE_ME` are refused. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
+| `sync_secrets` | Connect stored tokens to the platforms that run your code: GitHub Actions, Vercel, Trigger.dev, Cloudflare Workers and every other destination of [Infisical Secret Syncs](https://infisical.com/docs/integrations/secret-syncs/overview). Infisical delivers them and keeps them updated; your apps never call this server. Also lists the syncs and their status. | **Always**, with a must-tick box (listing: no) |
 | `issue_temp_token` | Last resort for interactive CLIs: a short-lived (1 hour max) Infisical token from a separate limited identity. | **Always**, with a must-tick box |
 
 ### Auth types for `api_request`
@@ -158,6 +159,7 @@ Copy the `id` it prints. Approvals and sign-in sessions use a Durable Object, wh
 2. Create a **Machine Identity** with **Universal Auth** (Organization → Access Control → Identities).
 3. Create a **Client Secret** for it. Copy the **Client ID** and **Client Secret**.
 4. Add the identity to your project with a role that can **read** secrets. To use `set_secret` (store or change secrets from Claude, always after your approval), give it a role that can also **create and edit** secrets and folders (e.g. Developer); with read-only access `set_secret` fails with a permission error and everything else works.
+   To use `sync_secrets`, the identity needs a project role that can manage Secret Syncs and App Connections as well as secrets and folders (e.g. Admin).
 5. Note the environment you'll use (default: `dev`).
 
 ### 5. Set up Google sign-in
