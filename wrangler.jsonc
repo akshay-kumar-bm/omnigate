@@ -26,6 +26,9 @@
     "DEFAULT_ENVIRONMENT": "dev",
     "R2_ACCOUNT_ID": "${R2_ACCOUNT_ID}",
     "R2_BUCKET": "universal-api-uploads",
+    // The memory tool saves into this Notion database (its data source id; useless without the NOTION_TOKEN secret).
+    // Deploying your own: put your database's id here, or "" to keep memories in the Worker's own storage.
+    "NOTION_MEMORY_SOURCE": "440769de-43f5-813b-baf5-000bb1c6941b",
     "ALLOWED_EMAILS": "${ALLOWED_EMAILS}",
     "PUBLIC_URL": "${PUBLIC_URL}"
   },

@@ -93,7 +93,7 @@ Once connected, Claude sees nine tools. You don't call them yourself; just ask C
 | **`api_request`** | The main tool. One authenticated HTTPS call to any API using a stored secret; returns the response with the secret redacted. JSON bodies, query params, headers, file uploads, OAuth refresh and AWS signing. | Only for risky calls (see [Approvals](#approvals-for-risky-actions)) |
 | **`run_code`** | Multi-step work: Claude writes JavaScript that the server runs in an isolated sandbox. Loops, parallel calls, AWS, filtering big responses, all in one tool call. | Pauses for the same risky calls |
 | **`open_gateway`** | For agents with a shell (Claude Code, cloud sessions): use `curl`, SDKs and the real `aws` CLI through the server, with no real credential in the sandbox. | **Always**, with a must-tick box |
-| **`memory`** | Claude's long-term notes, kept between conversations: `list`, `get`, `create` and `update` in one tool, grouped by project. Good for preferences, project facts and "use this secret for that account". Text that looks like a token is refused. Shared by everyone in `ALLOWED_EMAILS`. | No |
+| **`memory`** | Claude's long-term notes, kept between conversations: `list`, `get`, `create` and `update` in one tool, grouped by project. They can live in your own Notion database, so you read and edit them in the browser (see [Memory in Notion](#memory-in-notion)). Good for preferences, project facts and "use this secret for that account". Text that looks like a token is refused. Shared by everyone in `ALLOWED_EMAILS`. | No |
 | `list_secrets` | Lists secret names, folders, notes, allowed hosts and approval rules. **Never values.** | No |
 | `get_upload_url` | Move big files (and binary API output) without sending them through the chat. | No |
 | `set_secret` | Store a token or change a secret's config: value, type (`token`, `oauth2_refresh`, `aws`), folder, hosts, approval policy (`none`/`writes`/`all`), allow list, note. Omitted fields keep their current value: changing only hosts, approval, allow or note keeps the stored token, and placeholder values like `REPLACE_ME` are refused. Can store a `vault:<name>` value Claude never saw. Never returns the value. | **Always**, with a must-tick box |
@@ -348,6 +348,16 @@ api_request { url: "https://gmail.googleapis.com/gmail/v1/users/me/messages", se
 **Uploading a file** (up to 5 MB) works with `multipart` or `body_base64`. For example, attaching an image to a Notion page takes three calls: create a file upload, send the bytes with `multipart`, then reference the upload id on the page. For bigger files see [Big files](#big-files-and-binary-output).
 
 **Secrets in several folders:** `api_request` finds a secret by name in any folder. If the same name exists in two folders, it refuses to guess and asks for `path` (e.g. `path: "/github"`).
+
+### Memory in Notion
+
+The `memory` tool can keep its notes in a Notion database, so you and Claude read and edit the same pages.
+
+1. In Notion, create a database with these properties: `Name` (title), `Type` (select), `Project` (select) and `Description` (text).
+2. Share it with your Notion connection (page menu, **Connections**), whose token is stored as `NOTION_TOKEN` with `hosts: api.notion.com`.
+3. Put the database's data source id in `NOTION_MEMORY_SOURCE` in `wrangler.jsonc` and deploy. With `""`, memories stay in the Worker's own storage.
+
+Memories saved before that are copied to Notion by the next `memory` calls, ten at a time. The originals are kept. A page with files, images or subpages is never replaced as a whole. If `NOTION_TOKEN` has `approve: writes`, add these lines to its comment: `allow: POST api.notion.com/v1/pages`, `allow: PATCH api.notion.com/v1/pages/*`, `allow: PATCH api.notion.com/v1/pages/*/markdown` and `allow: POST api.notion.com/v1/data_sources/*/query`.
 
 ### Session vault
 

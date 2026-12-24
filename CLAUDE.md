@@ -21,6 +21,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 - `src/gateway.ts`: open_gateway sessions and the `/gw/...` + AWS-CLI gateway (routed in index.ts before the OAuth provider).
 - `src/approval-store.ts` / `src/store-core.ts`: the Durable Object and its Node-testable logic (expiry, sweep).
 - `src/memory.ts` / `src/memory-core.ts` / `src/memory-store.ts`: the `memory` tool (input, credential check), its Node-testable logic, and its Durable Object `MemoryStore` (binding `MEMORY_STORE`, no expiry).
+- `src/notion-memory.ts`: the memory tool's Notion storage (used when `NOTION_MEMORY_SOURCE` is set): one page per memory in the owner's "Second Brain" database, through `callApi` with `NOTION_TOKEN` and `approvalNeed` (a call that needs approval is refused, never sent). `moveToNotion` copies older Durable Object memories, 10 per call, marks them `moved:` and keeps the originals. Names and projects match by `slug`. Pages with files, images or subpages are never replaced as a whole. Tests: `test/notion-memory.test.ts`.
 - `src/destructive.ts`: best-effort detection of destructive api_request calls beyond HTTP DELETE.
 - `src/preview.ts`: what the approval page shows for an api_request (pure; decodes Gmail RFC 822 messages; `summarizeRequest`: the summary line, preview table and full body).
 - `src/shape.ts`: `sampleOf` (shape of a big value) and `pick` (JSONPath subset) for run_code responses.
@@ -85,6 +86,7 @@ redacted. The model never sees a token. Sign-in is Google OAuth, limited to `ALL
 - `memory` (added at the owner's request): one tool, `action` list/get/create/update, for notes kept between conversations. No approval; create never overwrites,
   each memory is in a `project` (default `general`; names are unique per project) and list returns a text tree (`memoryTree`),
   update never creates. Notes go back to the model as plain text and are shared by all `ALLOWED_EMAILS`, so known token formats are refused (`looksLikeCredential`).
+  Optional `type`: note/skill/document. In production the memories are pages in the owner's Notion database (`src/notion-memory.ts`); without `NOTION_MEMORY_SOURCE` they are in `MemoryStore`.
   Tests: `test/memory.test.ts`.
 - `list_secrets`: name, folder, approved `hosts` and any note per secret (plus the environment once). Never values; no timestamps or other
   metadata, to save tokens. That is the whole tool list (9 tools), kept short for small models. There are deliberately NO tools to
